@@ -41,13 +41,6 @@ jobs:
           ./gradlew runGameTestServer --no-daemon 2>&1 | tee gametest.log
           python3 scripts/check_gametest_count.py gametest.log
 
-      # MINECRAFT-621: the Slanted Layered Slopes prototype's own in-game acceptance evidence,
-      # entirely separate from and never folded into the gated run/count above -- this is a
-      # different subproject/jar's own GameTest run (SlantedLayeredBlockGameTests), reported on
-      # its own; scripts/check_gametest_count.py never scans this step's log.
-      - name: Run prototype companion's GameTests
-        run: ./gradlew :slanted-layered-slopes-prototype:runPrototypeGameTestServer --no-daemon
-
       - name: Upload mod jar
         uses: actions/upload-artifact@v4
         with:

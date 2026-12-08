@@ -100,10 +100,10 @@ module only) and **not** counted by the root module's
 ./gradlew :slanted-layered-slopes-prototype:runPrototypeGameTestServer
 ```
 
-(`ci.yml` runs this same command as its own separate, non-gating CI step —
-"Run prototype companion's GameTests" — so these still have automated
-CI evidence; nothing counts or gates its output the way the root module's
-5 tests are gated.)
+Per MINECRAFT-621 ("no new automatic Minecraft boot tests"), this is
+deliberately NOT wired into `ci.yml` — nothing boots a server for these 5
+tests automatically on push/PR. Run them yourself before the human
+DIV/Zippy playtest as part of the focused sandbox checklist.
 
 ## Still not covered, and not manually playtested
 
