@@ -1,6 +1,6 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
-import java.util.OptionalInt;
+import javax.annotation.Nullable;
 
 import com.mojang.serialization.MapCodec;
 
@@ -8,6 +8,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -30,19 +33,15 @@ import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
  * {@link LayeredBlock} machinery unchanged, and this class simply never
  * creates a ceiling-anchored instance of itself.
  *
- * <p><b>Rendering in this slice is intentionally simplified and does NOT
- * yet tilt the top face.</b> A fully neighbor-aware custom {@code BakedModel}
- * needs model data keyed off a {@code BlockEntity} in this NeoForge version
- * (plain block-state-only {@code getQuads} has no level/position to sample
- * neighbors with), which is materially more plumbing than this first slice
- * budgets for -- see the PR description for the investigated alternative
- * and why it's deferred. This block renders with the same static per-
- * layer-count box model the stock {@link LayeredBlock} materials use. The
- * real, tested, shared-corner-height computation ({@link CornerHeights#sample})
- * is wired into collision below, which is this prototype's primary technical
- * concern (DIV wheel rays and player collision via vanilla {@code Level.clip}).
- * Hooking the same computation into rendering is the next step once a
- * {@code BlockEntity}-backed model-data path is built.
+ * <p><b>Rendering</b> is a {@code BlockEntityRenderer} (see
+ * {@link SlantedLayeredBlockEntity}, {@link SlantedLayeredBlockEntityRenderer}): the block's
+ * baked model is never drawn ({@link #getRenderShape} returns {@link RenderShape#INVISIBLE}), and
+ * the block entity renderer instead builds a top face triangulated from the exact same
+ * {@link CornerHeights#sample} result (deterministically, via {@link SlantedLayeredGeometry})
+ * that {@link #getCollisionShape} below reads, plus side faces that follow the same corner
+ * heights so there's no visible gap between the top face and the sides. This closes the
+ * MINECRAFT-621 review finding on PR #5 that the stock flat per-layer-count model rendered a flat
+ * surface over a varied collider.
  *
  * <p>Collision ({@link #getCollisionShape}) is a <b>bounded voxel-shape
  * approximation</b>, not an exact ramp mesh: the cell's footprint is split
@@ -52,13 +51,25 @@ import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
  * shape to at most four boxes regardless of neighbor configuration -- cheap
  * for {@code Level.clip} (vanilla's collider contract, the same one DIV's
  * wheel rays use) and for player collision -- while still tracking the
- * same corner heights the render model uses.
+ * same corner heights the render model uses: both this method and the
+ * renderer resolve corners through the single shared
+ * {@link CornerHeights#resolve} so they can never disagree about a corner's
+ * height.
  */
-public class SlantedLayeredBlock extends LayeredBlock {
+public class SlantedLayeredBlock extends LayeredBlock implements EntityBlock {
     public static final MapCodec<SlantedLayeredBlock> CODEC = simpleCodec(SlantedLayeredBlock::new);
 
     public SlantedLayeredBlock(Properties properties) {
-        super(properties);
+        // dynamicShape() is load-bearing, not cosmetic: without it vanilla's BlockBehaviour.Cache
+        // precomputes and permanently caches getCollisionShape()'s result ONCE per BlockState
+        // using EmptyBlockGetter/BlockPos.ZERO (see BlockBehaviour.BlockStateBase.Cache) -- i.e.
+        // with no real neighbors, so every position would silently get the same always-isolated,
+        // never-bridged flat shape forever, regardless of this cell's actual live neighbors. This
+        // block's shape depends on position (via CornerHeights#sample), so it must opt out of
+        // that per-state cache. (Found while adding a GameTest that reads real per-quadrant box
+        // heights instead of just the shape's overall bounds -- MINECRAFT-621 review finding on
+        // PR #5.)
+        super(properties.dynamicShape());
     }
 
     @Override
@@ -100,24 +111,50 @@ public class SlantedLayeredBlock extends LayeredBlock {
         return rampShape(state, level, pos);
     }
 
+    /**
+     * The resolved corner heights this cell's collision shape is built from, for {@code pos} and
+     * its live neighbors right now. Exposed (not just inlined into {@link #rampShape}) so the
+     * renderer and tests can read the exact same values a collision check at this position would
+     * -- see the class doc's "both this method and the renderer" note.
+     */
+    public CornerHeights.ResolvedCorners resolvedCorners(BlockState state, BlockGetter level, BlockPos pos) {
+        int ownHeight = state.getValue(LAYERS);
+        CornerHeights.Corners corners = CornerHeights.sample(level, pos, this, state);
+        return CornerHeights.resolve(corners, ownHeight);
+    }
+
     private VoxelShape rampShape(BlockState state, BlockGetter level, BlockPos pos) {
         if (state.getValue(ANCHOR) != Anchor.FLOOR) {
             // Ceiling layers of this block are never produced by this class, but stay defensive: fall
             // back to the ordinary flat shape rather than bridging something this slice never promises to.
             return Block.box(0, LayerMath.minY(true, state.getValue(LAYERS)), 0, 16, LayerMath.maxY(true, state.getValue(LAYERS)), 16);
         }
-        int ownHeight = state.getValue(LAYERS);
-        CornerHeights.Corners corners = CornerHeights.sample(level, pos, this, state);
+        CornerHeights.ResolvedCorners corners = resolvedCorners(state, level, pos);
 
-        VoxelShape shape = quadrantBox(0, 0, corners.nw(), ownHeight);
-        shape = Shapes.joinUnoptimized(shape, quadrantBox(8, 0, corners.ne(), ownHeight), BooleanOp.OR);
-        shape = Shapes.joinUnoptimized(shape, quadrantBox(0, 8, corners.sw(), ownHeight), BooleanOp.OR);
-        shape = Shapes.joinUnoptimized(shape, quadrantBox(8, 8, corners.se(), ownHeight), BooleanOp.OR);
+        VoxelShape shape = quadrantBox(0, 0, corners.nw());
+        shape = Shapes.joinUnoptimized(shape, quadrantBox(8, 0, corners.ne()), BooleanOp.OR);
+        shape = Shapes.joinUnoptimized(shape, quadrantBox(0, 8, corners.sw()), BooleanOp.OR);
+        shape = Shapes.joinUnoptimized(shape, quadrantBox(8, 8, corners.se()), BooleanOp.OR);
         return shape.optimize();
     }
 
-    private static VoxelShape quadrantBox(int minX, int minZ, OptionalInt cornerHeight, int ownHeight) {
-        int top = cornerHeight.orElse(ownHeight);
+    private static VoxelShape quadrantBox(int minX, int minZ, int top) {
         return Block.box(minX, 0, minZ, minX + 8, top, minZ + 8);
+    }
+
+    /**
+     * Rendering is entirely owned by {@link SlantedLayeredBlockEntityRenderer}; the stock
+     * per-layer-count baked model this block state still maps to (for break particles etc.) is
+     * never drawn as the block's own geometry (see class doc).
+     */
+    @Override
+    protected RenderShape getRenderShape(BlockState state) {
+        return RenderShape.INVISIBLE;
+    }
+
+    @Nullable
+    @Override
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+        return new SlantedLayeredBlockEntity(pos, state);
     }
 }
