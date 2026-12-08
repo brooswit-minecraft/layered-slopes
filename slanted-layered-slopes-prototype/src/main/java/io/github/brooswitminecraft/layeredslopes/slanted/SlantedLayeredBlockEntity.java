@@ -4,8 +4,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
-import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
-
 /**
  * Exists purely so {@link SlantedLayeredBlock} has a level+pos the client can hand to a
  * {@code BlockEntityRenderer} (see {@link SlantedLayeredBlockEntityRenderer}): plain static block
@@ -17,6 +15,6 @@ import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
  */
 public final class SlantedLayeredBlockEntity extends BlockEntity {
     public SlantedLayeredBlockEntity(BlockPos pos, BlockState state) {
-        super(LayeredSlopesMod.SLANTED_LAYERED_DIRT_BLOCK_ENTITY.get(), pos, state);
+        super(SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT_BLOCK_ENTITY.get(), pos, state);
     }
 }

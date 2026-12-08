@@ -6,23 +6,18 @@ import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
 
-import net.minecraft.core.registries.Registries;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
-import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
-
-import io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlockEntity;
 
 /**
  * Entry point and registry for the layered block family, extracted from Dynamic Terrain
@@ -41,12 +36,6 @@ public class LayeredSlopesMod {
 
     public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(LEGACY_NAMESPACE);
     public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(LEGACY_NAMESPACE);
-    /**
-     * MINECRAFT-621: block entity types for the new opt-in companion family, registered under the
-     * current {@code layeredslopes} namespace like {@link #SLANTED_LAYERED_DIRT} itself (not the
-     * legacy {@code dynamicterrain} one -- nothing here existed before this namespace did).
-     */
-    public static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES = DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, MODID);
 
     public static final DeferredBlock<LayeredBlock> LAYERED_DIRT = registerLayered("layered_dirt", Blocks.DIRT);
     public static final DeferredBlock<LayeredBlock> LAYERED_DIRT_PATH = registerLayered("layered_dirt_path", Blocks.DIRT_PATH);
@@ -98,26 +87,6 @@ public class LayeredSlopesMod {
     public static final DeferredBlock<LayeredBlock> LAYERED_GRASS = BLOCKS.registerBlock("layered_grass",
             LayeredGrassBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.GRASS_BLOCK).noOcclusion());
 
-    /**
-     * MINECRAFT-621 prototype: opt-in companion block that bridges shared corner heights with
-     * touching eligible neighbors of this exact block (see {@link io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock}).
-     * Registered under the current {@code layeredslopes} namespace (NOT the legacy {@code dynamicterrain}
-     * one) and under its own distinct id so it never collides with or replaces {@link #LAYERED_DIRT} or
-     * any other existing registered block/item -- this is purely additive, new opt-in content.
-     */
-    public static final DeferredBlock<io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock> SLANTED_LAYERED_DIRT =
-            BLOCKS.registerBlock("slanted_layered_dirt", io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock::new,
-                    BlockBehaviour.Properties.ofFullCopy(Blocks.DIRT).noOcclusion());
-
-    /**
-     * Backs {@link #SLANTED_LAYERED_DIRT}'s {@code BlockEntityRenderer} (see
-     * {@link SlantedLayeredBlockEntity}) -- the only reason this block entity exists is to give
-     * render code a level+pos to call {@code CornerHeights.sample} with.
-     */
-    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<SlantedLayeredBlockEntity>> SLANTED_LAYERED_DIRT_BLOCK_ENTITY =
-            BLOCK_ENTITIES.register("slanted_layered_dirt", () -> BlockEntityType.Builder.of(
-                    SlantedLayeredBlockEntity::new, SLANTED_LAYERED_DIRT.get()).build(null));
-
     private static final List<DeferredItem<BlockItem>> LAYERED_ITEMS = List.of(
             ITEMS.registerSimpleBlockItem(LAYERED_DIRT),
             ITEMS.registerSimpleBlockItem(LAYERED_DIRT_PATH),
@@ -163,8 +132,7 @@ public class LayeredSlopesMod {
             ITEMS.registerSimpleBlockItem(LAYERED_DIORITE),
             ITEMS.registerSimpleBlockItem(LAYERED_NETHERRACK),
             ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE),
-            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE),
-            ITEMS.registerSimpleBlockItem(SLANTED_LAYERED_DIRT));
+            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE));
 
     /**
      * Every material registered here is backed by {@link GravityLayeredBlock}
@@ -182,7 +150,6 @@ public class LayeredSlopesMod {
     public LayeredSlopesMod(IEventBus modEventBus, ModContainer modContainer) {
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
-        BLOCK_ENTITIES.register(modEventBus);
         modEventBus.addListener(this::addCreative);
         LOGGER.info("Layered Slopes loaded");
     }

@@ -16,31 +16,28 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 /**
  * MINECRAFT-621 prototype acceptance evidence, following {@code LayeredBlockGameTests}' existing
  * pattern exactly: real registered blocks in a live level, via a live GameTest server -- no new
- * kind of boot test, the same fast no-boot-client GameTest mechanism this mod already runs in CI.
+ * kind of boot test, the same fast no-boot-client GameTest mechanism the root {@code layeredslopes}
+ * module already runs in CI.
  *
- * <p>Deliberately NOT under {@code LayeredSlopesMod.MODID}: that namespace is the one
- * {@code ci.yml}'s "Run GameTests" step enables (via the {@code gameTestServer} run's
- * {@code neoforge.enabledGameTestNamespaces} system property) and the one
- * {@code scripts/check_gametest_count.py} gates with an exact required-count check (MINECRAFT-499).
- * John's MINECRAFT-621 review (comment 57823): folding these into that same namespace/run widened
- * the existing boot-based gate from 5 to 10 required tests, which is exactly the "no new boot-based
- * gate" expansion the ticket forbids, even though no new script was added. Putting these under
- * {@link #SANDBOX_NAMESPACE} instead keeps protected CI's {@code runGameTestServer} run (and its
- * gated count) scanning only {@code LayeredSlopesMod.MODID} and therefore unchanged at 5, while
- * these 5 still run -- just via the separate, NOT-CI-triggered {@code runSandboxGameTestServer}
- * Gradle run a human invokes locally as the focused sandbox checklist before a real DIV/Zippy
- * playtest (see the README for how to run it). This is not a new automated gate: nothing in
- * {@code .github/workflows/} invokes that run or re-implements a count check against it.
+ * <p>This now lives in its own Gradle subproject/jar entirely (Wroosbit's separable-companion-mod
+ * review finding on PR #5), under this mod's own {@value #MODID} {@code @GameTestHolder}
+ * namespace, run via this subproject's own {@code runPrototypeGameTestServer} Gradle run (see
+ * this subproject's {@code build.gradle} and the README) -- a separate, independently-reported
+ * run that protected CI's {@code ci.yml} "Run GameTests" step (unqualified
+ * {@code ./gradlew runGameTestServer}, scoped to the root module only) never touches, and that
+ * {@code scripts/check_gametest_count.py}'s required-count gate never scans. Before this split,
+ * these tests briefly lived under a {@code layeredslopes_sandbox} namespace inside the root
+ * module specifically to dodge widening that gate (John's MINECRAFT-621 review, comment 57823);
+ * now that this is a genuinely separate module/jar with its own run, that workaround is no longer
+ * needed.
+ *
+ * <p>The {@code flat_platform} GameTest structure template this uses is still the root module's
+ * own resource (see the {@code templateNamespace} on each test below) -- a real example of this
+ * companion depending on the root module at runtime, not a duplicated copy.
  */
-@GameTestHolder(SlantedLayeredBlockGameTests.SANDBOX_NAMESPACE)
+@GameTestHolder(SlantedLayeredSlopesMod.MODID)
 @PrefixGameTestTemplate(false)
 public final class SlantedLayeredBlockGameTests {
-    /**
-     * Separate from {@link LayeredSlopesMod#MODID} on purpose -- see the class doc. Only enabled
-     * by the opt-in {@code runSandboxGameTestServer} Gradle run, never by protected CI's
-     * {@code runGameTestServer}.
-     */
-    public static final String SANDBOX_NAMESPACE = LayeredSlopesMod.MODID + "_sandbox";
     private SlantedLayeredBlockGameTests() {}
 
     /**
@@ -50,7 +47,7 @@ public final class SlantedLayeredBlockGameTests {
      */
     @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void adjacentCellsAgreeOnTheirSharedCornerHeight(GameTestHelper helper) {
-        SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
+        SlantedLayeredBlock block = SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
         BlockPos high = low.east();
 
@@ -90,7 +87,7 @@ public final class SlantedLayeredBlockGameTests {
      */
     @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void collisionShapeTracksTheRampAndStaysBounded(GameTestHelper helper) {
-        SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
+        SlantedLayeredBlock block = SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
         BlockPos high = low.east();
 
@@ -146,7 +143,7 @@ public final class SlantedLayeredBlockGameTests {
         // every axis, so this reuses ONE position's BlockState across two different neighbor
         // configurations in sequence, rather than needing two separate positions far enough
         // apart not to interact.
-        SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
+        SlantedLayeredBlock block = SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockState eightLayers = block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8);
         BlockPos pos = new BlockPos(1, 1, 1);
         BlockPos north = pos.north();
@@ -186,7 +183,7 @@ public final class SlantedLayeredBlockGameTests {
      */
     @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void renderGeometryAndCollisionShapeUseIdenticalCornerHeights(GameTestHelper helper) {
-        SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
+        SlantedLayeredBlock block = SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
         BlockPos high = low.east();
 
@@ -252,7 +249,7 @@ public final class SlantedLayeredBlockGameTests {
      */
     @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void isolatedLayerWithNoEligibleNeighborStaysFlat(GameTestHelper helper) {
-        SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
+        SlantedLayeredBlock block = SlantedLayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos pos = new BlockPos(1, 1, 1);
         helper.setBlock(pos, block.defaultBlockState().setValue(LayeredBlock.LAYERS, 6));
         // Surround with a non-companion full block so nothing is eligible to bridge with.

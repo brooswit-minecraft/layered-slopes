@@ -59,20 +59,6 @@ neoForge {
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
-        // MINECRAFT-621 (John's review 57823): a human-run, opt-in "focused sandbox checklist"
-        // for the SlantedLayeredBlock prototype's live collider/render GameTests -- NOT invoked by
-        // ci.yml and NOT counted by scripts/check_gametest_count.py. Enables BOTH namespaces (the
-        // existing mod namespace plus the dedicated "${mod_id}_sandbox" one those prototype tests
-        // live under -- see SlantedLayeredBlockGameTests' class doc) so a developer running this
-        // locally still gets the full existing coverage plus the prototype's, while protected
-        // CI's own `gameTestServer` run above stays scanning only the original namespace and
-        // therefore stays gated at its original required count. Run with:
-        //   ./gradlew runSandboxGameTestServer
-        sandboxGameTestServer {
-            type = "gameTestServer"
-            systemProperty 'neoforge.enabledGameTestNamespaces', "${project.mod_id},${project.mod_id}_sandbox"
-        }
-
         data {
             data()
             programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()

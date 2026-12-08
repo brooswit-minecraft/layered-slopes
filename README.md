@@ -85,91 +85,47 @@ passed, so a crashed or silently-empty run cannot read as success):
   actual compatibility contract, not just the registration code reading
   that way.
 
-## Slanted Layered Slopes prototype (MINECRAFT-621)
+## Slanted Layered Slopes prototype (MINECRAFT-621) — separate companion mod
 
-Opt-in companion block `layeredslopes:slanted_layered_dirt`
-(`SlantedLayeredBlock`), floor-anchored only, for pairing with Dynamic
-Immersive Vehicles and Smooth Slopes terrain. At each shared corner with
-a touching eligible neighbor of this exact block, both cells agree on one
-deterministic shared corner height instead of each keeping its own flat
-top. Pure arithmetic (`SharedCornerMath`, headless, no Minecraft
-bootstrap, see `SharedCornerMathTest`) covers: the two-height midpoint,
-the four-way-junction average over whichever neighbors are actually
-eligible, a mixed corner where some touching cells are ineligible, an
-isolated layer with no eligible neighbor, a gap/air neighbor, and an
-actual cliff/full-block-boundary height jump — none of the last four
-bridge; each preserves the stock flat profile. `CornerHeights` samples
-live neighbor state with plain `BlockGetter#getBlockState` calls only,
-so it can never force a chunk to load; an unloaded neighbor just reads
-back as ineligible.
+The Slanted Layered Slopes prototype is **not** part of this mod/jar. It is
+its own Gradle subproject, `slanted-layered-slopes-prototype/`, that builds
+its own separate mod jar (`layeredslopesslanted-*.jar`, mod id
+`layeredslopesslanted`) and is never built, tested, or released as part of
+`layeredslopes` — Wroosbit's CHANGES_REQUESTED review on PR #5 found an
+earlier head of this PR bundling the prototype straight into this module and
+its release, contrary to MINECRAFT-621's explicit "opt-in and separable as a
+companion mod" requirement. See `slanted-layered-slopes-prototype/build.gradle`
+and its own `neoforge.mods.toml` for how it declares a real NeoForge
+mod-to-mod dependency on this module (`layeredslopes`), and the Gradle
+project dependency (`implementation project(':')`) that backs it.
 
-Collision/shape (`getShape`/`getCollisionShape`, the same vanilla
-contract DIV's wheel rays hit via `Level.clip` + `Block.COLLIDER`) is a
-bounded voxel-shape approximation: at most 4 quadrant boxes per cell,
-each topped at that quadrant's shared corner height. `SlantedLayeredBlockGameTests`
-verifies: two adjacent cells at different heights agree on their shared
-corner, the resulting collision shape tracks the ramp direction and
-stays within the 4-box bound, an isolated layer (no eligible
-same-material neighbor) keeps its exact stock flat shape, a per-state
-shape cache can't short-circuit `dynamicShape()` across different live
-neighbors, and render geometry and collision resolve the exact same
-corner heights.
+In short: `SlantedLayeredBlock` (floor-anchored only) bridges each shared
+corner with a touching eligible neighbor of the exact same block to one
+deterministic shared corner height (`SharedCornerMath`, `CornerHeights`)
+instead of each cell keeping its own flat top, for both collision
+(`getShape`/`getCollisionShape`, a bounded <=4-quadrant-box approximation)
+and rendering. **Rendering now matches collision**: a `BlockEntityRenderer`
+(`SlantedLayeredBlockEntityRenderer`) builds the top face as two triangles
+split along a deterministic diagonal (`SlantedLayeredGeometry`) plus four
+side faces, all from the same resolved corner heights the collision shape
+reads — this is a real slanted/nonplanar surface, not the stock flat
+per-layer-count box model (which this block's blockstate still maps to for
+break particles etc., but never draws: `getRenderShape` returns
+`RenderShape.INVISIBLE`).
 
-These 5 tests use the same GameTest-framework mechanism as
-`LayeredBlockGameTests` (a live NeoForge server, real registered blocks,
-real in-world placement/collision sampling) but are **not** part of
-protected CI's gate: John's MINECRAFT-621 review (comment 57823) flagged
-that an earlier version of this PR folded them into the same
-`LayeredSlopesMod.MODID` namespace `ci.yml`'s `runGameTestServer` step
-scans, silently widening `scripts/check_gametest_count.py`'s required
-count from 5 to 10 -- exactly the "no new boot-based gate" expansion the
-ticket forbids, even though no new script was added. These 5 now live
-under a separate `layeredslopes_sandbox` `@GameTestHolder` namespace that
-`runGameTestServer` never enables, so protected CI's gate is back to
-scanning only the original 5 `LayeredBlockGameTests` and its required
-count is unchanged at 5.
-
-**Focused sandbox checklist**: run these 5 locally, before a real
-DIV/Zippy playtest, with:
-
-```sh
-./gradlew runSandboxGameTestServer
-```
-
-This is a separate, opt-in Gradle run (see `build.gradle`'s `neoForge.runs.sandboxGameTestServer`)
-that enables both namespaces for a human to invoke manually; nothing in
-`.github/workflows/` calls it, and no script counts or gates its output --
-it is evidence that still exists and still runs, just not as part of the
-existing boot-based required-count gate.
-
-**Rendering in this slice is a known, documented simplification**: it
-still uses the stock flat per-layer-count box model (`SlantedLayeredBlock`'s
-class doc explains why — true nonplanar top-face rendering needs
-neighbor-aware model data, which in this NeoForge version requires a
-`BlockEntity`-backed path, more plumbing than this first slice budgets
-for). **Not covered by anything in this repo**: actual visual slope
-rendering, a DIV wheel-contact/vehicle-driving comparison against stock
-stepped layers, and Tayne's Zippy playtest — all need a running game and
-a human, and are explicitly out of scope for this automated slice; see
-the PR description for what's left for human follow-up.
-
-The GameTest server actually booting with this mod installed is itself
-standalone-load and classloading evidence. Dynamic Terrain's paired CI
-build (see its `ci.yml`) compiles and runs its own tests against this
-exact PR's build output — the automated evidence that the paired
-adaptation compiles against this extraction's real classes, which is how
-the stale `ClientEvents`/`LAYERED_GRASS` and
-`LAYERED_SNOW_BLOCK` references this review flagged were actually caught.
-
-**Still not covered, and not manually playtested in this PR:** render
-(biome tint pixel output — needs a real client, not just the
-`RegisterColorHandlersEvent` registration this mod wires up), mob
-pathfinding over a layered slope, Dynamic Terrain *coinstalled* at
-runtime (its own PR is where that's exercised, since it's the consumer),
-and a representative legacy-world/save file loaded end-to-end rather than
-the direct registry-resolution proof above. These remain manual/follow-up
-per review guidance to keep this evidence bounded rather than building a
-general test platform.
+Full detail — the shared-corner arithmetic's test coverage
+(`SharedCornerMathTest`), the deterministic triangulation
+(`SlantedLayeredGeometryTest`), the 5 live-server `SlantedLayeredBlockGameTests`
+(shared-edge agreement, the bounded ramp profile, the per-state shape-cache
+regression guard, render/collision corner-height parity, and the isolated-
+layer flat-profile guard), how to run them (`./gradlew
+:slanted-layered-slopes-prototype:runPrototypeGameTestServer`, entirely
+separate from and never counted by this module's `scripts/check_gametest_count.py`
+gate), and what's still left for human playtest (a DIV wheel-contact
+comparison, Tayne's Zippy playtest, and true per-vertex slope-shaded
+lighting rather than the current flat per-face normals) — all now live in
+`slanted-layered-slopes-prototype/README.md` alongside its own source, not
+here.
 
 ## Building
 
