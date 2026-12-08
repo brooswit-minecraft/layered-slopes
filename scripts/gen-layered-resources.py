@@ -55,6 +55,7 @@ MATERIALS = {
     "layered_diorite": ("Layered Diorite", "minecraft:block/diorite", "pickaxe"),
     "layered_netherrack": ("Layered Netherrack", "minecraft:block/netherrack", "pickaxe"),
     "layered_blackstone": ("Layered Blackstone", "minecraft:block/blackstone", "pickaxe"),
+    "layered_end_stone": ("Layered End Stone", "minecraft:block/end_stone", "pickaxe"),
 }
 # Materials whose texture has transparency render translucent.
 TRANSLUCENT = {"layered_ice"}

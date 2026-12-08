@@ -82,6 +82,8 @@ public class LayeredSlopesMod {
     public static final DeferredBlock<LayeredBlock> LAYERED_NETHERRACK = registerLayered("layered_netherrack", Blocks.NETHERRACK);
     public static final DeferredBlock<LayeredBlock> LAYERED_BLACKSTONE = registerLayered("layered_blackstone", Blocks.BLACKSTONE);
 
+    public static final DeferredBlock<LayeredBlock> LAYERED_END_STONE = registerLayered("layered_end_stone", Blocks.END_STONE);
+
     public static final DeferredBlock<LayeredBlock> LAYERED_GRASS = BLOCKS.registerBlock("layered_grass",
             LayeredGrassBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.GRASS_BLOCK).noOcclusion());
 
@@ -129,10 +131,19 @@ public class LayeredSlopesMod {
             ITEMS.registerSimpleBlockItem(LAYERED_GRANITE),
             ITEMS.registerSimpleBlockItem(LAYERED_DIORITE),
             ITEMS.registerSimpleBlockItem(LAYERED_NETHERRACK),
-            ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE));
+            ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE),
+            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE));
 
+    /**
+     * Every material registered here is backed by {@link GravityLayeredBlock}
+     * so it reacts to losing support below/above it (upward re-anchoring,
+     * falling, merging -- see that class); ordinary placement/stacking is
+     * unchanged from the base {@link LayeredBlock} either way. The declared
+     * type stays {@code DeferredBlock<LayeredBlock>} since callers only ever
+     * need the base API.
+     */
     private static DeferredBlock<LayeredBlock> registerLayered(String name, Block base) {
-        return BLOCKS.registerBlock(name, LayeredBlock::new,
+        return BLOCKS.registerBlock(name, GravityLayeredBlock::new,
                 BlockBehaviour.Properties.ofFullCopy(base).noOcclusion());
     }
 

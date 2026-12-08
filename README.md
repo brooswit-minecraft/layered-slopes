@@ -49,10 +49,25 @@ unchanged from Dynamic Terrain's pre-split copy (verified against blob
 ## Test coverage — what's covered, what isn't
 
 Headless (no game bootstrap): `LayerMathTest` covers the layer arithmetic
-underlying shape/collision bounds and stacking limits. (`Anchor`/
-`LayeredBlock`/`LayeredGrassBlock`/`ClientEvents` depend on Minecraft
-classes this project's plain `test` sourceSet has no classpath access to
-— confirmed live, not assumed — so they aren't reachable from there.)
+underlying shape/collision bounds and stacking limits. `LayeredSupportTest`
+covers the shared gravity-aware support/fall decision (ordinary vs. layer-
+upward vs. fall) and the merge-with-overflow arithmetic a falling stack
+uses when it lands on a compatible stack. (`Anchor`/`LayeredBlock`/
+`LayeredGrassBlock`/`GravityLayeredBlock`/`ClientEvents` depend on
+Minecraft classes this project's plain `test` sourceSet has no classpath
+access to — confirmed live, not assumed — so they aren't reachable from
+there; `LayeredSupport`, like `LayerMath`, is deliberately kept
+Minecraft-free so it can be.)
+
+Every layered material -- including the new Layered End Stone -- is now
+`GravityLayeredBlock` (MINECRAFT-617) and reacts to losing support
+directly below/above it: re-anchoring upward, falling, merging and
+landing on incompatible material. Those reactions are **not** covered by
+a GameTest — only the shared decision/merge arithmetic above is, plus a
+manual playtest in a disposable sandbox covering End stone, an existing
+gravity-affected material (Sand) and an existing non-gravity-themed
+material (Stone) as a regression check that ordinary supported placement
+is unaffected; see "Still not covered" below.
 
 Real runtime evidence: `LayeredBlockGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with
