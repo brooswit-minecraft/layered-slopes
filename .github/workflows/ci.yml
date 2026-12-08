@@ -48,6 +48,16 @@ jobs:
           path: build/libs/*.jar
           if-no-files-found: error
 
+      # MINECRAFT-621 (Tayne's playtest-preflight request): the companion is already built and
+      # tested above by the same non-boot `./gradlew build` -- just upload its jar too, so a
+      # runnable preview is attachable from this build without adding any Minecraft boot job.
+      - name: Upload prototype companion jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: slanted-layered-slopes-prototype
+          path: slanted-layered-slopes-prototype/build/libs/*.jar
+          if-no-files-found: error
+
   release-gate:
     uses: brooswit-factory/release-gate/.github/workflows/gate.yml@v1
     with:

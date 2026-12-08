@@ -1,0 +1,130 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.147'
+    id 'idea'
+}
+
+// MINECRAFT-621 (Wroosbit's separable-companion-mod review finding on PR #5): this subproject is
+// the genuinely separate, independently-depended-on companion mod/jar the ticket requires -- its
+// own mod id, its own neoforge.mods.toml, its own archive, built and tested on its own, and never
+// referenced by the root module's build.gradle, ci.yml's release-building steps, or release.yml.
+// It depends ON the root `layeredslopes` module (below), never the other way around.
+
+def mod_id = 'layeredslopesslanted'
+def mod_name = 'Slanted Layered Slopes (Prototype)'
+def mod_license = rootProject.property('mod_license')
+def mod_group_id = rootProject.property('mod_group_id')
+
+group = mod_group_id
+// Never released independently (no changelog.d fragment, no release.yml involvement, see
+// README) -- this placeholder is never read by anything that ships a jar.
+version = '0.0.0-prototype'
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = rootProject.property('neo_version')
+
+    parchment {
+        mappingsVersion = rootProject.property('parchment_mappings_version')
+        minecraftVersion = rootProject.property('parchment_minecraft_version')
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        }
+
+        // This companion's own in-game acceptance evidence (SlantedLayeredBlockGameTests),
+        // entirely separate from and never invoked by the root module's protected
+        // `runGameTestServer` run or ci.yml's gated "Run GameTests" step --
+        // scripts/check_gametest_count.py never scans this run's output. Run with:
+        //   ./gradlew :slanted-layered-slopes-prototype:runPrototypeGameTestServer
+        prototypeGameTestServer {
+            type = "gameTestServer"
+            // Enables both this mod's own GameTestHolder namespace AND the root module's
+            // "layeredslopes" namespace: the "flat_platform" structure template these tests use
+            // is provided under the latter, and NeoForge's GameTest hooks need that
+            // template-providing namespace enabled too, not just the test-holder one -- the same
+            // reason the pre-split "sandbox" run this replaced enabled both namespaces together.
+            systemProperty 'neoforge.enabledGameTestNamespaces', "${mod_id},layeredslopes"
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        // This companion's own sourceSet, under its own mod id.
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+        // The root `layeredslopes` module, loaded alongside this companion in every dev/GameTest
+        // run above so SlantedLayeredBlock's real neighbor-bridging behavior (and the root
+        // module's "flat_platform" GameTest structure template SlantedLayeredBlockGameTests
+        // reuses) actually has a real live LayeredBlock mod present to interact with -- the same
+        // real multi-mod relationship this companion ships as.
+        "layeredslopes" {
+            sourceSet(project(':').sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    // The actual compile/runtime dependency on the root module's public classes
+    // (LayeredBlock, Anchor, LayerMath) this companion extends/reuses -- backs the
+    // neoforge.mods.toml `[[dependencies.${mod_id}]]` entry on "layeredslopes" declared
+    // alongside it.
+    implementation project(':')
+
+    testImplementation platform("org.junit:junit-bom:5.11.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : rootProject.property('minecraft_version'),
+            minecraft_version_range: rootProject.property('minecraft_version_range'),
+            neo_version            : rootProject.property('neo_version'),
+            loader_version_range   : rootProject.property('loader_version_range'),
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}

@@ -6,6 +6,13 @@ MINECRAFT-499 / Wroosbit gap 1: boots a real disposable server and a real dispos
 AcceptanceClient (compiled only with -PclientAcceptance) to report whether the mod actually
 classloads on the client and whether its grass-tint color handler fires a real biome color at
 render time. Pattern adapted from Dynamic Vehicles' own tools/client-smoke/acceptance.py.
+
+MINECRAFT-621: the root project's AND the slanted-layered-slopes-prototype subproject's
+build.gradle each declare their own `runs { client {} server {} }`, so an unqualified
+`./gradlew runServer`/`runClient` executes that task in BOTH projects at once (Gradle's default
+for an unprefixed task name in a multi-project build) -- two Minecraft servers racing for the
+same port, which is what actually caused this script's "client acceptance timeout" on PR #5's
+first multi-module head. The leading `:` scopes each invocation to the root project only.
 """
 import json
 import os
@@ -40,7 +47,7 @@ try:
         processes.append(process)
         return process
 
-    server_process = start('runServer', 'client-acceptance-server.log')
+    server_process = start(':runServer', 'client-acceptance-server.log')
     deadline = time.monotonic() + 360
     while time.monotonic() < deadline:
         text = (root / 'client-acceptance-server.log').read_text(errors='replace')
@@ -52,7 +59,7 @@ try:
     else:
         raise RuntimeError('server startup timeout')
 
-    client_process = start('runClient', 'client-acceptance-client.log', '-PquickPlayMp=127.0.0.1:25565')
+    client_process = start(':runClient', 'client-acceptance-client.log', '-PquickPlayMp=127.0.0.1:25565')
     deadline = time.monotonic() + 600
     while client_process.poll() is None and time.monotonic() < deadline:
         if (client / 'client-acceptance-failure.txt').exists():

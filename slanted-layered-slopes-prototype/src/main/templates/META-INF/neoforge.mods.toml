@@ -1,0 +1,46 @@
+modLoader="javafml" #mandatory
+loaderVersion="${loader_version_range}" #mandatory
+
+license="${mod_license}"
+
+[[mods]] #mandatory
+modId="${mod_id}" #mandatory
+version="${mod_version}" #mandatory
+displayName="${mod_name}" #mandatory
+authors="brooswit"
+description='''Opt-in companion to Layered Slopes (MINECRAFT-621 prototype): bridges touching layered-dirt cells to one deterministic shared corner height instead of each keeping its own flat top.'''
+
+[[dependencies.${mod_id}]]
+    modId="neoforge"
+    type="required"
+    versionRange="[${neo_version},)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    type="required"
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="BOTH"
+
+# Real NeoForge mod-to-mod dependency on the root `layeredslopes` module this companion extends
+# (SlantedLayeredBlock extends LayeredBlock; see this subproject's build.gradle for the matching
+# Gradle project dependency that makes those classes available at compile/runtime) -- this is what
+# makes this a genuinely separable companion artifact rather than bundled code: NeoForge refuses
+# to load this mod at all without `layeredslopes` present (MINECRAFT-621).
+#
+# versionRange is deliberately NOT pinned to a floor like "[0.4.0,)" here in the template: the
+# root module's own mod_version placeholder is literally "0.0.0" in every local/dev/CI build (see
+# its gradle.properties -- the real shipped version only exists as a git tag, substituted in via
+# -Pmod_version=... at release time, same mechanism this template's own mod_version goes through),
+# so a floor above 0.0.0 would make every local runPrototypeGameTestServer/dev run fail to load
+# with nothing but a version-mismatch error. At release time, both jars get a real version the
+# same way; this just avoids hard-coding today's floor (Layered Slopes v0.4.0) into a template
+# that would otherwise correctly reject it from local tooling that never sets that property.
+[[dependencies.${mod_id}]]
+    modId="layeredslopes"
+    type="required"
+    versionRange="[0.0.0,)"
+    ordering="AFTER"
+    side="BOTH"
