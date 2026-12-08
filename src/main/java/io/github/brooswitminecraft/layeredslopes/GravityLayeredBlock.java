@@ -13,11 +13,12 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * A {@link LayeredBlock} that reacts when it loses support directly below
- * or above it, shared by every material that needs this (End stone, Sand,
- * Gravel; see {@link LayeredSlopesMod#registerGravityLayered}) rather than
- * being material-specific. Ordinary placement/stacking is unchanged from
- * the base {@link LayeredBlock} -- only the reaction to a neighbor
- * directly below/above changing is added:
+ * or above it. Every registered material uses this class (see
+ * {@link LayeredSlopesMod#registerLayered}), not just the gravity-themed
+ * ones (End stone, Sand, Gravel) -- MINECRAFT-617 asked for this mechanic
+ * on any layered block, not a material-specific one. Ordinary placement/
+ * stacking is unchanged from the base {@link LayeredBlock} -- only the
+ * reaction to a neighbor directly below/above changing is added:
  *
  * <ul>
  *   <li>Support below (any non-air neighbor; this is deliberately simpler

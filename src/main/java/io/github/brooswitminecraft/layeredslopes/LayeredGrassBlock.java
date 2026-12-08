@@ -23,9 +23,11 @@ import net.minecraft.world.level.storage.loot.LootParams;
  * {@link net.minecraft.world.level.block.SnowyDirtBlock}: floor-anchored
  * grass under a block in {@link BlockTags#SNOW} renders the frosted side
  * texture with no grass tint. Ceiling-anchored grass hangs with nothing
- * meaningfully "above" it, so it stays {@code snowy=false}.
+ * meaningfully "above" it, so it stays {@code snowy=false}. Extends
+ * {@link GravityLayeredBlock} so it reacts to losing support below/above
+ * it the same as every other layered material (MINECRAFT-617).
  */
-public class LayeredGrassBlock extends LayeredBlock {
+public class LayeredGrassBlock extends GravityLayeredBlock {
     public static final MapCodec<LayeredGrassBlock> CODEC = simpleCodec(LayeredGrassBlock::new);
     public static final BooleanProperty SNOWY = BlockStateProperties.SNOWY;
 

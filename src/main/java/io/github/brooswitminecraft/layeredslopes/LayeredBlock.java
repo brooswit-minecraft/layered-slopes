@@ -24,11 +24,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * A 1/16-height layered block. Floor-anchored layers grow upward from the
  * bottom of the cell; ceiling-anchored layers grow downward from the top.
  * Placing more of the same block on a matching face adds a layer, up to a
- * full block. This class has no cave-in/gravity behavior of its own: an
- * installed Dynamic Terrain may drop unsupported layers under gravity
- * (its cave-ins feature, config-gated, gated separately from this mod),
- * but that is Dynamic Terrain-owned external behavior, not something this
- * standalone mod depends on or implements.
+ * full block. This class has no support/gravity reaction of its own --
+ * every registered material actually uses the {@link GravityLayeredBlock}
+ * subclass for that (MINECRAFT-617), so this base class stays the one a
+ * consumer like Dynamic Terrain or Smooth Slopes depends on without
+ * pulling in that reactive behavior as part of the type itself.
  */
 public class LayeredBlock extends Block {
     public static final MapCodec<LayeredBlock> CODEC = simpleCodec(LayeredBlock::new);

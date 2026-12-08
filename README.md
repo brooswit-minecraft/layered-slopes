@@ -59,14 +59,15 @@ access to — confirmed live, not assumed — so they aren't reachable from
 there; `LayeredSupport`, like `LayerMath`, is deliberately kept
 Minecraft-free so it can be.)
 
-`GravityLayeredBlock` (End stone, Sand, Gravel — MINECRAFT-617) reacts to
-losing support directly below/above it: re-anchoring upward, falling,
-merging and landing on incompatible material. Those reactions are **not**
-covered by a GameTest — only the shared decision/merge arithmetic above
-is, plus a manual playtest in a disposable sandbox covering both End
-stone and an existing material (Sand); see "Still not covered" below.
-Every other material still uses the base `LayeredBlock` with no gravity of
-its own, unchanged.
+Every layered material -- including the new Layered End Stone -- is now
+`GravityLayeredBlock` (MINECRAFT-617) and reacts to losing support
+directly below/above it: re-anchoring upward, falling, merging and
+landing on incompatible material. Those reactions are **not** covered by
+a GameTest — only the shared decision/merge arithmetic above is, plus a
+manual playtest in a disposable sandbox covering End stone, an existing
+gravity-affected material (Sand) and an existing non-gravity-themed
+material (Stone) as a regression check that ordinary supported placement
+is unaffected; see "Still not covered" below.
 
 Real runtime evidence: `LayeredBlockGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with
