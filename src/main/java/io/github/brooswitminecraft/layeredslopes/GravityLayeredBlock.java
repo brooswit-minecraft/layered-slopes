@@ -12,9 +12,12 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Layered End stone. Unlike the base {@link LayeredBlock} family (which has
- * no gravity of its own -- see its class doc), this block reacts when it
- * loses support directly below or above it:
+ * A {@link LayeredBlock} that reacts when it loses support directly below
+ * or above it, shared by every material that needs this (End stone, Sand,
+ * Gravel; see {@link LayeredSlopesMod#registerGravityLayered}) rather than
+ * being material-specific. Ordinary placement/stacking is unchanged from
+ * the base {@link LayeredBlock} -- only the reaction to a neighbor
+ * directly below/above changing is added:
  *
  * <ul>
  *   <li>Support below (any non-air neighbor; this is deliberately simpler
@@ -26,21 +29,22 @@ import net.minecraft.world.level.block.state.BlockState;
  *       inverted ceiling layer, same layer count, instead of falling.</li>
  *   <li>Support neither below nor above: the whole stack falls straight
  *       down to the first non-air cell. Landing on a compatible
- *       floor-anchored layered End stone stack merges into it, capped at
- *       one full block; any overflow lands in the cell above instead of
- *       being lost. Landing on anything else (a solid block, a different
- *       layered material, a ceiling-anchored stack) rests on top of it as
- *       a new floor-anchored stack instead.</li>
+ *       floor-anchored stack of the *same registered block* merges into
+ *       it, capped at one full block; any overflow lands in the cell above
+ *       instead of being lost. Landing on anything else (a solid block, a
+ *       different layered material, a ceiling-anchored stack) rests on top
+ *       of it as a new floor-anchored stack instead.</li>
  * </ul>
  *
  * Settling is deferred by one tick from the triggering neighbor change
  * (the same pattern vanilla gravity blocks use) so a chain of neighbor
  * updates within a single change resolves cleanly rather than recursing.
+ * The decision/merge arithmetic itself lives in {@link LayeredSupport}.
  */
-public class LayeredEndStoneBlock extends LayeredBlock {
-    public static final MapCodec<LayeredEndStoneBlock> CODEC = simpleCodec(LayeredEndStoneBlock::new);
+public class GravityLayeredBlock extends LayeredBlock {
+    public static final MapCodec<GravityLayeredBlock> CODEC = simpleCodec(GravityLayeredBlock::new);
 
-    public LayeredEndStoneBlock(Properties properties) {
+    public GravityLayeredBlock(Properties properties) {
         super(properties);
     }
 
@@ -75,7 +79,7 @@ public class LayeredEndStoneBlock extends LayeredBlock {
     private void settle(ServerLevel level, BlockPos pos, BlockState state) {
         boolean supportedBelow = !level.getBlockState(pos.below()).isAir();
         boolean supportedAbove = !level.getBlockState(pos.above()).isAir();
-        switch (EndStoneSupport.resolve(supportedBelow, supportedAbove)) {
+        switch (LayeredSupport.resolve(supportedBelow, supportedAbove)) {
             case ORDINARY -> {
                 if (state.getValue(ANCHOR) != Anchor.FLOOR) {
                     level.setBlockAndUpdate(pos, state.setValue(ANCHOR, Anchor.FLOOR));
@@ -103,8 +107,8 @@ public class LayeredEndStoneBlock extends LayeredBlock {
 
         if (isCompatibleFloorStack(obstruction)) {
             int landingLayers = obstruction.getValue(LAYERS);
-            int merged = EndStoneSupport.mergedLayers(fallingLayers, landingLayers);
-            int overflow = EndStoneSupport.overflowLayers(fallingLayers, landingLayers);
+            int merged = LayeredSupport.mergedLayers(fallingLayers, landingLayers);
+            int overflow = LayeredSupport.overflowLayers(fallingLayers, landingLayers);
             level.setBlock(obstructionPos, obstruction.setValue(LAYERS, merged), Block.UPDATE_ALL);
             if (overflow > 0) {
                 level.setBlock(cursor, defaultBlockState().setValue(ANCHOR, Anchor.FLOOR).setValue(LAYERS, overflow),

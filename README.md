@@ -49,21 +49,24 @@ unchanged from Dynamic Terrain's pre-split copy (verified against blob
 ## Test coverage — what's covered, what isn't
 
 Headless (no game bootstrap): `LayerMathTest` covers the layer arithmetic
-underlying shape/collision bounds and stacking limits. `EndStoneSupportTest`
-covers the layered End stone support/fall decision (ordinary vs. layer-
+underlying shape/collision bounds and stacking limits. `LayeredSupportTest`
+covers the shared gravity-aware support/fall decision (ordinary vs. layer-
 upward vs. fall) and the merge-with-overflow arithmetic a falling stack
 uses when it lands on a compatible stack. (`Anchor`/`LayeredBlock`/
-`LayeredGrassBlock`/`LayeredEndStoneBlock`/`ClientEvents` depend on
+`LayeredGrassBlock`/`GravityLayeredBlock`/`ClientEvents` depend on
 Minecraft classes this project's plain `test` sourceSet has no classpath
 access to — confirmed live, not assumed — so they aren't reachable from
-there; `EndStoneSupport`, like `LayerMath`, is deliberately kept
+there; `LayeredSupport`, like `LayerMath`, is deliberately kept
 Minecraft-free so it can be.)
 
-Layered End stone's support reactions (re-anchoring upward, falling,
-merging, landing on incompatible material) are **not** covered by a
-GameTest — only the pure decision/merge arithmetic above is, plus a manual
-playtest in a disposable sandbox (MINECRAFT-617); see "Still not covered"
-below.
+`GravityLayeredBlock` (End stone, Sand, Gravel — MINECRAFT-617) reacts to
+losing support directly below/above it: re-anchoring upward, falling,
+merging and landing on incompatible material. Those reactions are **not**
+covered by a GameTest — only the shared decision/merge arithmetic above
+is, plus a manual playtest in a disposable sandbox covering both End
+stone and an existing material (Sand); see "Still not covered" below.
+Every other material still uses the base `LayeredBlock` with no gravity of
+its own, unchanged.
 
 Real runtime evidence: `LayeredBlockGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with

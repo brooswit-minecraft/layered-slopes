@@ -1,15 +1,17 @@
 package io.github.brooswitminecraft.layeredslopes;
 
 /**
- * Pure support/fall arithmetic for layered End stone, free of Minecraft
- * types so it can be unit tested without bootstrapping the game (same
- * reason {@link LayerMath} is kept Minecraft-free). Callers supply
- * presence/absence of a neighbor directly below/above as plain booleans;
- * this class only decides what follows from that signal, and how a falling
- * stack's layers combine with whatever it lands on.
+ * Pure support/fall arithmetic shared by every gravity-aware layered block
+ * ({@link GravityLayeredBlock}), free of Minecraft types so it can be unit
+ * tested without bootstrapping the game (same reason {@link LayerMath} is
+ * kept Minecraft-free). Callers supply presence/absence of a neighbor
+ * directly below/above as plain booleans; this class only decides what
+ * follows from that signal, and how a falling stack's layers combine with
+ * whatever it lands on. Material (End stone, Sand, Gravel, ...) is entirely
+ * the caller's concern -- this class knows nothing about any one of them.
  */
-public final class EndStoneSupport {
-    private EndStoneSupport() {}
+public final class LayeredSupport {
+    private LayeredSupport() {}
 
     /** What an unsupported (or newly supported) stack should do. */
     public enum Action {
