@@ -49,10 +49,21 @@ unchanged from Dynamic Terrain's pre-split copy (verified against blob
 ## Test coverage — what's covered, what isn't
 
 Headless (no game bootstrap): `LayerMathTest` covers the layer arithmetic
-underlying shape/collision bounds and stacking limits. (`Anchor`/
-`LayeredBlock`/`LayeredGrassBlock`/`ClientEvents` depend on Minecraft
-classes this project's plain `test` sourceSet has no classpath access to
-— confirmed live, not assumed — so they aren't reachable from there.)
+underlying shape/collision bounds and stacking limits. `EndStoneSupportTest`
+covers the layered End stone support/fall decision (ordinary vs. layer-
+upward vs. fall) and the merge-with-overflow arithmetic a falling stack
+uses when it lands on a compatible stack. (`Anchor`/`LayeredBlock`/
+`LayeredGrassBlock`/`LayeredEndStoneBlock`/`ClientEvents` depend on
+Minecraft classes this project's plain `test` sourceSet has no classpath
+access to — confirmed live, not assumed — so they aren't reachable from
+there; `EndStoneSupport`, like `LayerMath`, is deliberately kept
+Minecraft-free so it can be.)
+
+Layered End stone's support reactions (re-anchoring upward, falling,
+merging, landing on incompatible material) are **not** covered by a
+GameTest — only the pure decision/merge arithmetic above is, plus a manual
+playtest in a disposable sandbox (MINECRAFT-617); see "Still not covered"
+below.
 
 Real runtime evidence: `LayeredBlockGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with

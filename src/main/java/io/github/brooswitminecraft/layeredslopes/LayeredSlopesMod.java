@@ -82,6 +82,9 @@ public class LayeredSlopesMod {
     public static final DeferredBlock<LayeredBlock> LAYERED_NETHERRACK = registerLayered("layered_netherrack", Blocks.NETHERRACK);
     public static final DeferredBlock<LayeredBlock> LAYERED_BLACKSTONE = registerLayered("layered_blackstone", Blocks.BLACKSTONE);
 
+    public static final DeferredBlock<LayeredEndStoneBlock> LAYERED_END_STONE = BLOCKS.registerBlock("layered_end_stone",
+            LayeredEndStoneBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.END_STONE).noOcclusion());
+
     public static final DeferredBlock<LayeredBlock> LAYERED_GRASS = BLOCKS.registerBlock("layered_grass",
             LayeredGrassBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.GRASS_BLOCK).noOcclusion());
 
@@ -129,7 +132,8 @@ public class LayeredSlopesMod {
             ITEMS.registerSimpleBlockItem(LAYERED_GRANITE),
             ITEMS.registerSimpleBlockItem(LAYERED_DIORITE),
             ITEMS.registerSimpleBlockItem(LAYERED_NETHERRACK),
-            ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE));
+            ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE),
+            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE));
 
     private static DeferredBlock<LayeredBlock> registerLayered(String name, Block base) {
         return BLOCKS.registerBlock(name, LayeredBlock::new,
