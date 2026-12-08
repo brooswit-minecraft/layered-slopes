@@ -107,11 +107,40 @@ Collision/shape (`getShape`/`getCollisionShape`, the same vanilla
 contract DIV's wheel rays hit via `Level.clip` + `Block.COLLIDER`) is a
 bounded voxel-shape approximation: at most 4 quadrant boxes per cell,
 each topped at that quadrant's shared corner height. `SlantedLayeredBlockGameTests`
-(same `runGameTestServer` mechanism as `LayeredBlockGameTests` above, no
-new kind of boot test) verifies: two adjacent cells at different heights
-agree on their shared corner, the resulting collision shape tracks the
-ramp direction and stays within the 4-box bound, and an isolated layer
-(no eligible same-material neighbor) keeps its exact stock flat shape.
+verifies: two adjacent cells at different heights agree on their shared
+corner, the resulting collision shape tracks the ramp direction and
+stays within the 4-box bound, an isolated layer (no eligible
+same-material neighbor) keeps its exact stock flat shape, a per-state
+shape cache can't short-circuit `dynamicShape()` across different live
+neighbors, and render geometry and collision resolve the exact same
+corner heights.
+
+These 5 tests use the same GameTest-framework mechanism as
+`LayeredBlockGameTests` (a live NeoForge server, real registered blocks,
+real in-world placement/collision sampling) but are **not** part of
+protected CI's gate: John's MINECRAFT-621 review (comment 57823) flagged
+that an earlier version of this PR folded them into the same
+`LayeredSlopesMod.MODID` namespace `ci.yml`'s `runGameTestServer` step
+scans, silently widening `scripts/check_gametest_count.py`'s required
+count from 5 to 10 -- exactly the "no new boot-based gate" expansion the
+ticket forbids, even though no new script was added. These 5 now live
+under a separate `layeredslopes_sandbox` `@GameTestHolder` namespace that
+`runGameTestServer` never enables, so protected CI's gate is back to
+scanning only the original 5 `LayeredBlockGameTests` and its required
+count is unchanged at 5.
+
+**Focused sandbox checklist**: run these 5 locally, before a real
+DIV/Zippy playtest, with:
+
+```sh
+./gradlew runSandboxGameTestServer
+```
+
+This is a separate, opt-in Gradle run (see `build.gradle`'s `neoForge.runs.sandboxGameTestServer`)
+that enables both namespaces for a human to invoke manually; nothing in
+`.github/workflows/` calls it, and no script counts or gates its output --
+it is evidence that still exists and still runs, just not as part of the
+existing boot-based required-count gate.
 
 **Rendering in this slice is a known, documented simplification**: it
 still uses the stock flat per-layer-count box model (`SlantedLayeredBlock`'s

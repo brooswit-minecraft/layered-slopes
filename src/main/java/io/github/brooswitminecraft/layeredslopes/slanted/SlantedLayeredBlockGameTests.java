@@ -15,14 +15,32 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 /**
  * MINECRAFT-621 prototype acceptance evidence, following {@code LayeredBlockGameTests}' existing
- * pattern exactly: real registered blocks in a live level, via {@code runGameTestServer} -- no new
+ * pattern exactly: real registered blocks in a live level, via a live GameTest server -- no new
  * kind of boot test, the same fast no-boot-client GameTest mechanism this mod already runs in CI.
- * {@code scripts/check_gametest_count.py}'s expected count is updated alongside these additions,
- * the same way every previous PR that added a real in-world GameTest here has done.
+ *
+ * <p>Deliberately NOT under {@code LayeredSlopesMod.MODID}: that namespace is the one
+ * {@code ci.yml}'s "Run GameTests" step enables (via the {@code gameTestServer} run's
+ * {@code neoforge.enabledGameTestNamespaces} system property) and the one
+ * {@code scripts/check_gametest_count.py} gates with an exact required-count check (MINECRAFT-499).
+ * John's MINECRAFT-621 review (comment 57823): folding these into that same namespace/run widened
+ * the existing boot-based gate from 5 to 10 required tests, which is exactly the "no new boot-based
+ * gate" expansion the ticket forbids, even though no new script was added. Putting these under
+ * {@link #SANDBOX_NAMESPACE} instead keeps protected CI's {@code runGameTestServer} run (and its
+ * gated count) scanning only {@code LayeredSlopesMod.MODID} and therefore unchanged at 5, while
+ * these 5 still run -- just via the separate, NOT-CI-triggered {@code runSandboxGameTestServer}
+ * Gradle run a human invokes locally as the focused sandbox checklist before a real DIV/Zippy
+ * playtest (see the README for how to run it). This is not a new automated gate: nothing in
+ * {@code .github/workflows/} invokes that run or re-implements a count check against it.
  */
-@GameTestHolder(LayeredSlopesMod.MODID)
+@GameTestHolder(SlantedLayeredBlockGameTests.SANDBOX_NAMESPACE)
 @PrefixGameTestTemplate(false)
 public final class SlantedLayeredBlockGameTests {
+    /**
+     * Separate from {@link LayeredSlopesMod#MODID} on purpose -- see the class doc. Only enabled
+     * by the opt-in {@code runSandboxGameTestServer} Gradle run, never by protected CI's
+     * {@code runGameTestServer}.
+     */
+    public static final String SANDBOX_NAMESPACE = LayeredSlopesMod.MODID + "_sandbox";
     private SlantedLayeredBlockGameTests() {}
 
     /**
@@ -30,7 +48,7 @@ public final class SlantedLayeredBlockGameTests {
      * compute the exact same shared corner height on the edge between them -- calling the real
      * {@link CornerHeights#sample} both sides see live, not a mocked/duplicated computation.
      */
-    @GameTest(template = "flat_platform")
+    @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void adjacentCellsAgreeOnTheirSharedCornerHeight(GameTestHelper helper) {
         SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
@@ -70,7 +88,7 @@ public final class SlantedLayeredBlockGameTests {
      * on each side, other cell's own height) within a tolerance band sized for this block's
      * documented bounded-box approximation (not an exact ramp plane).
      */
-    @GameTest(template = "flat_platform")
+    @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void collisionShapeTracksTheRampAndStaysBounded(GameTestHelper helper) {
         SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
@@ -122,7 +140,7 @@ public final class SlantedLayeredBlockGameTests {
      * silently precompute this ONCE with no real neighbors and reuse that same (always flat)
      * shape for every position sharing that state, no matter the real live neighbors.
      */
-    @GameTest(template = "flat_platform")
+    @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void identicalBlockStateWithDifferentNeighborsProducesDifferentShapes(GameTestHelper helper) {
         // flat_platform is a 3x3x3 structure -- everything here must fit inside pos (0..2) in
         // every axis, so this reuses ONE position's BlockState across two different neighbor
@@ -166,7 +184,7 @@ public final class SlantedLayeredBlockGameTests {
      * the render geometry's chosen diagonal for the same live neighbor configuration and asserts
      * every corner height each one actually used is identical, closing that finding directly.
      */
-    @GameTest(template = "flat_platform")
+    @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void renderGeometryAndCollisionShapeUseIdenticalCornerHeights(GameTestHelper helper) {
         SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos low = new BlockPos(1, 1, 1);
@@ -232,7 +250,7 @@ public final class SlantedLayeredBlockGameTests {
      * An isolated layer (no eligible same-material neighbor at all) must keep its stock flat
      * profile -- the collision shape must be exactly the ordinary single flat box, never bridged.
      */
-    @GameTest(template = "flat_platform")
+    @GameTest(template = "flat_platform", templateNamespace = LayeredSlopesMod.MODID)
     public static void isolatedLayerWithNoEligibleNeighborStaysFlat(GameTestHelper helper) {
         SlantedLayeredBlock block = LayeredSlopesMod.SLANTED_LAYERED_DIRT.get();
         BlockPos pos = new BlockPos(1, 1, 1);

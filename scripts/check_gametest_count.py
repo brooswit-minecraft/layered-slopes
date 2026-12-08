@@ -25,7 +25,7 @@ class RuntimeEvidenceError(ValueError):
     """The GameTest log cannot prove a complete, non-trivial run."""
 
 
-EXPECTED_REQUIRED_TEST_COUNT = 10  # 5 existing + 5 MINECRAFT-621 SlantedLayeredBlock prototype tests.
+EXPECTED_REQUIRED_TEST_COUNT = 5  # Includes the real dirt-path conversion/collision regression.
 
 
 def verify_runtime_log(log_text):
