@@ -7,10 +7,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 
-/**
- * Client-only registrations: biome-tinting the grass on layered grass exactly like a vanilla
- * grass block.
- */
+/** Client-only: biome-tint the grass on layered grass, exactly like a vanilla grass block. */
 @EventBusSubscriber(modid = LayeredSlopesMod.MODID, value = Dist.CLIENT)
 public final class ClientEvents {
     private ClientEvents() {}

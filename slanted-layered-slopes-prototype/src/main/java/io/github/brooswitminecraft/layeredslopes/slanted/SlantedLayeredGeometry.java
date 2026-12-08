@@ -45,15 +45,20 @@ public final class SlantedLayeredGeometry {
     }
 
     /**
-     * The four corners of the top face's quad, in a clockwise (viewed from above, +Y up) winding
-     * order, rotated so that the chosen diagonal always falls on vertices 0 and 2 of the returned
-     * sequence -- the standard trick for choosing a nonplanar quad's triangulation via vertex
-     * order alone, since a 4-vertex quad buffer always triangulates as (0,1,2) and (0,2,3).
+     * The four corners of the top face's quad, wound so that both triangles ({0,1,2} and
+     * {0,2,3}) have a positive-Y geometric normal under the renderer's NW=(0,y,0), NE=(1,y,0),
+     * SE=(1,y,1), SW=(0,y,1) layout -- i.e. actually facing up, not {@link Diagonal}'s naive
+     * NW→NE→SE→SW compass order, whose geometric winding faces down and gets back-face-culled by
+     * {@code RenderType.solid()} (MINECRAFT-621 review finding on PR #5: "top face is
+     * back-facing/invisible from above"). Rotated so the chosen diagonal always falls on vertices
+     * 0 and 2 of the returned sequence -- the standard trick for choosing a nonplanar quad's
+     * triangulation via vertex order alone, since a 4-vertex quad buffer always triangulates as
+     * (0,1,2) and (0,2,3).
      */
     public static Corner[] clockwiseVertexOrder(int nw, int ne, int sw, int se) {
         return chooseDiagonal(nw, ne, sw, se) == Diagonal.NW_SE
-                ? new Corner[] {Corner.NW, Corner.NE, Corner.SE, Corner.SW}
-                : new Corner[] {Corner.NE, Corner.SE, Corner.SW, Corner.NW};
+                ? new Corner[] {Corner.NW, Corner.SW, Corner.SE, Corner.NE}
+                : new Corner[] {Corner.NE, Corner.NW, Corner.SW, Corner.SE};
     }
 
     public static Corner[] clockwiseVertexOrder(CornerHeights.ResolvedCorners corners) {
