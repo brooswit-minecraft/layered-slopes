@@ -87,6 +87,17 @@ public class LayeredSlopesMod {
     public static final DeferredBlock<LayeredBlock> LAYERED_GRASS = BLOCKS.registerBlock("layered_grass",
             LayeredGrassBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.GRASS_BLOCK).noOcclusion());
 
+    /**
+     * MINECRAFT-621 prototype: opt-in companion block that bridges shared corner heights with
+     * touching eligible neighbors of this exact block (see {@link io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock}).
+     * Registered under the current {@code layeredslopes} namespace (NOT the legacy {@code dynamicterrain}
+     * one) and under its own distinct id so it never collides with or replaces {@link #LAYERED_DIRT} or
+     * any other existing registered block/item -- this is purely additive, new opt-in content.
+     */
+    public static final DeferredBlock<io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock> SLANTED_LAYERED_DIRT =
+            BLOCKS.registerBlock("slanted_layered_dirt", io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredBlock::new,
+                    BlockBehaviour.Properties.ofFullCopy(Blocks.DIRT).noOcclusion());
+
     private static final List<DeferredItem<BlockItem>> LAYERED_ITEMS = List.of(
             ITEMS.registerSimpleBlockItem(LAYERED_DIRT),
             ITEMS.registerSimpleBlockItem(LAYERED_DIRT_PATH),
@@ -132,7 +143,8 @@ public class LayeredSlopesMod {
             ITEMS.registerSimpleBlockItem(LAYERED_DIORITE),
             ITEMS.registerSimpleBlockItem(LAYERED_NETHERRACK),
             ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE),
-            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE));
+            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE),
+            ITEMS.registerSimpleBlockItem(SLANTED_LAYERED_DIRT));
 
     /**
      * Every material registered here is backed by {@link GravityLayeredBlock}

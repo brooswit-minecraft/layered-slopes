@@ -85,6 +85,45 @@ passed, so a crashed or silently-empty run cannot read as success):
   actual compatibility contract, not just the registration code reading
   that way.
 
+## Slanted Layered Slopes prototype (MINECRAFT-621)
+
+Opt-in companion block `layeredslopes:slanted_layered_dirt`
+(`SlantedLayeredBlock`), floor-anchored only, for pairing with Dynamic
+Immersive Vehicles and Smooth Slopes terrain. At each shared corner with
+a touching eligible neighbor of this exact block, both cells agree on one
+deterministic shared corner height instead of each keeping its own flat
+top. Pure arithmetic (`SharedCornerMath`, headless, no Minecraft
+bootstrap, see `SharedCornerMathTest`) covers: the two-height midpoint,
+the four-way-junction average over whichever neighbors are actually
+eligible, a mixed corner where some touching cells are ineligible, an
+isolated layer with no eligible neighbor, a gap/air neighbor, and an
+actual cliff/full-block-boundary height jump — none of the last four
+bridge; each preserves the stock flat profile. `CornerHeights` samples
+live neighbor state with plain `BlockGetter#getBlockState` calls only,
+so it can never force a chunk to load; an unloaded neighbor just reads
+back as ineligible.
+
+Collision/shape (`getShape`/`getCollisionShape`, the same vanilla
+contract DIV's wheel rays hit via `Level.clip` + `Block.COLLIDER`) is a
+bounded voxel-shape approximation: at most 4 quadrant boxes per cell,
+each topped at that quadrant's shared corner height. `SlantedLayeredBlockGameTests`
+(same `runGameTestServer` mechanism as `LayeredBlockGameTests` above, no
+new kind of boot test) verifies: two adjacent cells at different heights
+agree on their shared corner, the resulting collision shape tracks the
+ramp direction and stays within the 4-box bound, and an isolated layer
+(no eligible same-material neighbor) keeps its exact stock flat shape.
+
+**Rendering in this slice is a known, documented simplification**: it
+still uses the stock flat per-layer-count box model (`SlantedLayeredBlock`'s
+class doc explains why — true nonplanar top-face rendering needs
+neighbor-aware model data, which in this NeoForge version requires a
+`BlockEntity`-backed path, more plumbing than this first slice budgets
+for). **Not covered by anything in this repo**: actual visual slope
+rendering, a DIV wheel-contact/vehicle-driving comparison against stock
+stepped layers, and Tayne's Zippy playtest — all need a running game and
+a human, and are explicitly out of scope for this automated slice; see
+the PR description for what's left for human follow-up.
+
 The GameTest server actually booting with this mod installed is itself
 standalone-load and classloading evidence. Dynamic Terrain's paired CI
 build (see its `ci.yml`) compiles and runs its own tests against this
