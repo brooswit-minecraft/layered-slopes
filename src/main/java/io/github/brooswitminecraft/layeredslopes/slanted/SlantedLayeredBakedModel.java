@@ -1,6 +1,5 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import javax.annotation.Nullable;
@@ -80,34 +79,77 @@ public final class SlantedLayeredBakedModel implements BakedModel {
             return original.getQuads(state, side, rand, data, renderType);
         }
         boolean ceiling = state.getValue(LayeredBlock.ANCHOR) == Anchor.CEILING;
-        Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
-        Direction flatFace = ceiling ? Direction.UP : Direction.DOWN;
-
-        if (side == null) {
-            List<BakedQuad> all = new ArrayList<>(original.getQuads(state, flatFace, rand, data, renderType));
-            all.addAll(capQuads(state, rand, corners, ceiling, renderType));
-            for (Direction horizontal : HORIZONTALS) {
-                all.addAll(sideQuads(state, rand, corners, ceiling, horizontal, renderType));
-            }
-            return all;
-        }
-        if (side == flatFace) {
-            return original.getQuads(state, side, rand, data, renderType);
-        }
-        if (side == capFace) {
-            return capQuads(state, rand, corners, ceiling, renderType);
-        }
-        if (isHorizontal(side)) {
-            return sideQuads(state, rand, corners, ceiling, side, renderType);
-        }
-        return original.getQuads(state, side, rand, data, renderType);
+        return switch (FaceRoute.of(side, ceiling)) {
+            // Every quad this model generates (the cap and the four sides) carries a real,
+            // meaningful Direction (see capQuads/sideQuads' consumer.setDirection calls) -- none
+            // of them belong in the null/"unculled" bucket. The chunk renderer calls getQuads
+            // once per real Direction (each subject to neighbor-occlusion culling via
+            // Block.shouldRenderFace) PLUS once with direction == null for quads that have no
+            // cull face and must always render regardless of neighbors. Returning our directional
+            // quads again there, on top of their own per-direction calls, rendered them TWICE and
+            // made the null-bucket copy immune to neighbor culling (a real, reviewed defect on
+            // this PR's first head -- see MINECRAFT-625 PR #7 review). Delegate to the original
+            // model's own null bucket instead, which is empty for every stock layered-block model
+            // (a plain full cube), exactly matching this model having nothing uncullable to add.
+            case DELEGATE_NULL -> original.getQuads(state, null, rand, data, renderType);
+            case DELEGATE_FLAT, DELEGATE_OTHER -> original.getQuads(state, side, rand, data, renderType);
+            case GENERATED_CAP -> capQuads(state, rand, corners, ceiling, renderType);
+            case GENERATED_SIDE -> sideQuads(state, rand, corners, ceiling, side, renderType);
+        };
     }
 
-    private static final Direction[] HORIZONTALS =
-            {Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+    /**
+     * Which face-bucket a given {@code getQuads} call must be routed to -- isolated out of
+     * {@link #getQuads(BlockState, Direction, RandomSource, ModelData, RenderType)} specifically
+     * so it could be unit tested in isolation from everything else that method touches
+     * (BlockState/ModelData/RenderType, none of which this logic actually needs). That attempt
+     * confirmed a real, concrete constraint of this module rather than a style choice: this
+     * module's {@code test} source set has no Minecraft classes on its compile classpath at all
+     * -- only JUnit (see build.gradle's {@code dependencies} block) -- so even referencing the
+     * plain {@link Direction} enum from a test here fails with "package net.minecraft.core does
+     * not exist", confirmed by actually trying it. A {@code FaceRouteTest} is therefore not
+     * feasible without promoting this module's test source set onto the Minecraft/NeoForge
+     * classpath (a bigger, separate change) or laundering {@link Direction} through a
+     * string/int surrogate the real call site doesn't use (which would stop testing the actual
+     * code). Correctness here instead rests on this method's own small size, the inline reasoning
+     * above, and {@code ./gradlew runGameTestServer} actually booting and passing with the
+     * feature flipped both off and on (see MINECRAFT-625 PR #7 for that evidence) -- the
+     * documented, ticket-sanctioned fallback for render-path behavior this module's unit tests
+     * cannot reach.
+     *
+     * <p>This is the exact decision that had the duplication bug: {@code side == null} must
+     * NEVER route to a generated bucket (that was the defect), and every real {@link Direction}
+     * must route to EXACTLY one bucket, never two.
+     */
+    enum FaceRoute {
+        /** The null/"unculled" bucket -- always delegates; never one of this model's own quads. */
+        DELEGATE_NULL,
+        /** The one face that stays flat either way (floor's underside, or ceiling's top). */
+        DELEGATE_FLAT,
+        /** A direction this model has no opinion on (shouldn't occur for a plain cube; kept as a safe fallback). */
+        DELEGATE_OTHER,
+        /** The reshaped cap: top for a floor cell, underside for a ceiling cell. */
+        GENERATED_CAP,
+        /** One of the four reshaped side walls. */
+        GENERATED_SIDE;
 
-    private static boolean isHorizontal(Direction direction) {
-        return direction.getAxis().isHorizontal();
+        static FaceRoute of(@Nullable Direction side, boolean ceiling) {
+            if (side == null) {
+                return DELEGATE_NULL;
+            }
+            Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
+            Direction flatFace = ceiling ? Direction.UP : Direction.DOWN;
+            if (side == flatFace) {
+                return DELEGATE_FLAT;
+            }
+            if (side == capFace) {
+                return GENERATED_CAP;
+            }
+            if (side.getAxis().isHorizontal()) {
+                return GENERATED_SIDE;
+            }
+            return DELEGATE_OTHER;
+        }
     }
 
     /** y in [0,1] (block-local fraction) for this corner, under {@code ceiling}'s mirrored mapping. */
