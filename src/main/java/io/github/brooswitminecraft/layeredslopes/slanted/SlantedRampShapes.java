@@ -1,5 +1,7 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 import com.google.common.cache.Cache;
@@ -13,25 +15,24 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import io.github.brooswitminecraft.layeredslopes.Anchor;
 
 /**
- * Builds the bounded voxel-shape approximation {@code LayeredBlock#getShape}/{@code
- * getCollisionShape} use once MINECRAFT-625's slanted reshaping is enabled -- ported from the
- * MINECRAFT-621 prototype's {@code SlantedLayeredBlock#rampShape}, generalized to cover BOTH
- * anchors (the prototype's first slice was floor-anchored only).
+ * Builds the bounded voxel-shape approximation {@code LayeredBlock#getCollisionShape} uses once
+ * MINECRAFT-625's slanted reshaping is enabled -- ported from the MINECRAFT-621 prototype's
+ * {@code SlantedLayeredBlock#rampShape}, generalized to cover BOTH anchors (the prototype's first
+ * slice was floor-anchored only).
  *
  * <p>MINECRAFT-626 round 3 (Wroosbit review on PR #10): John's acceptance requires render and
- * collision to track the SAME surface -- the old single-box-per-quadrant approximation (one box
- * per quadrant, reaching only that quadrant's own outer corner) tracked the four resolved
- * corners but not the round-3 eight-triangle cap FAN's center vertex or edge midpoints, so it
- * silently diverged from what the render model now draws. This decomposes the footprint into a
- * {@value #GRID} x {@value #GRID} grid of boxes instead, each sampling {@link
- * SlantedLayeredGeometry#heightAt} -- the SAME pure function the render fan's own vertex geometry
- * describes (see that method's own doc for why a flat-shaded triangle's GPU-interpolated
- * interior and this barycentric evaluation are the same surface, not two independently-derived
- * approximations) -- at each box's own footprint CENTER. A box cannot tilt to exactly match a
- * triangle, so this is still an approximation, closer than the old one in exchange for more boxes
- * (matching the general pattern vanilla's own sloped-looking collision shapes, like stairs, use:
- * a small number of axis-aligned boxes approximating a non-axis-aligned visual, not an exact
- * mesh).
+ * ACTUAL ENTITY COLLISION to track the SAME surface -- the old single-box-per-quadrant
+ * approximation (one box per quadrant, reaching only that quadrant's own outer corner) tracked
+ * the four resolved corners but not the round-3 eight-triangle cap FAN's center vertex or edge
+ * midpoints, so it silently diverged from what the render model now draws. This decomposes the
+ * footprint into a grid of boxes instead, each sampling {@link SlantedLayeredGeometry#heightAt}
+ * -- the SAME pure function the render fan's own vertex geometry describes (see that method's
+ * own doc for why a flat-shaded triangle's GPU-interpolated interior and this barycentric
+ * evaluation are the same surface, not two independently-derived approximations) -- at each
+ * box's own footprint CENTER. A box cannot tilt to exactly match a triangle, so this is still an
+ * approximation, closer than the old one in exchange for more boxes (matching the general
+ * pattern vanilla's own sloped-looking collision shapes, like stairs, use: a small number of
+ * axis-aligned boxes approximating a non-axis-aligned visual, not an exact mesh).
  *
  * <p>MINECRAFT-626 round 3 (John's follow-up correction): sampling only at each box's own center
  * proves nothing about how far that box can drift from the true surface ELSEWHERE within its own
@@ -39,18 +40,50 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * densely samples many points inside each box and measures the actual worst-case gap for several
  * corner configurations, including a deliberately steep/uneven one (round 3 also removed the old
  * {@code MAX_BRIDGE_DELTA} cliff cutoff for the all-LAYERED mean, so corners this far apart are a
- * real reachable case, not just a hypothetical). At {@code GRID=4} the measured worst case was
- * ~2.44 sixteenths (~0.15 of a block) -- large enough to plausibly feel like a step. {@value
- * #GRID} was chosen after actually measuring several grid sizes: {@code GRID=16} brings the same
- * worst case down to ~0.6 sixteenths (~4% of a block, well under one LAYERS unit -- this mod's own
- * smallest meaningful height granularity everywhere else), small enough that a vehicle wheel or a
- * walking player should not feel it as a snag, at the cost of more boxes per shape query (this
- * feature stays an explicit opt-in preview; {@code dynamicShape()} already accepts a real per-query
- * cost over vanilla's cached default, documented on {@code LayeredBlock}'s own constructor).
+ * real reachable case, not just a hypothetical). At a {@code 4x4} grid the measured worst case
+ * was ~2.44 sixteenths (~0.15 of a block) -- large enough to plausibly feel like a step. {@value
+ * #HIGH_GRID} was chosen after actually measuring several grid sizes for that steep case: a
+ * {@code 16x16} grid brings the same worst case down to ~0.6 sixteenths (~4% of a block, well
+ * under one LAYERS unit -- this mod's own smallest meaningful height granularity everywhere
+ * else), small enough that a vehicle wheel or a walking player should not feel it as a snag.
  * {@code SlantedLayeredGeometryTest#sharedEdgeAgreesBetweenTwoCellsWithDifferentOwnHeightsForFloor}/
  * {@code ...ForCeiling} separately confirm that two adjacent cells' fan surfaces agree exactly
  * along their shared edge (not just that each cell's own box approximation matches its own fan),
  * for both anchors.
+ *
+ * <p>MINECRAFT-626 round 4 (John, post-release v0.5.3/v0.5.4 Zippy previews): the {@code 16x16}
+ * grid's own box-union-plus-{@link VoxelShape#optimize()} cost is real, measurable per-call CPU
+ * (confirmed by John's own JVM samples pinned directly to this class's join loop and {@code
+ * optimize()}), and a plain per-configuration cache ({@link #CACHE}, round 4's first attempt)
+ * does not help when real generated terrain mostly produces DISTINCT corner configurations per
+ * block (every cell's four corners depend on its own specific neighbors, which vary continuously
+ * across natural terrain) -- most real cold calls still pay the full grid cost. This method
+ * ({@code buildUncached}) now reduces that COLD cost itself in two ways, applied in order, each
+ * verified against real measurements rather than assumed to help (see
+ * {@code SlantedRampShapesTest#coldCollisionBuildStaysWithinItsOwnSeparateBudget}):
+ * <ol>
+ *   <li>A perfectly flat configuration (all five of the center and four corners equal --
+ *       unbridged ground, or four neighbors that all happen to resolve to the exact same height)
+ *       skips grid construction ENTIRELY and returns a single full-footprint box -- the common
+ *       case of flat, unbridged terrain pays none of this class's cost at all.</li>
+ *   <li>Otherwise the grid size itself scales with how UNEVEN this specific configuration
+ *       actually is: the spread (max minus min) across the center and four corners picks {@link
+ *       #LOW_GRID} for a gentle slope (a small spread keeps even the coarser grid's own measured
+ *       deviation comfortably small, since deviation scales with the local height gradient) and
+ *       only reaches for the expensive {@link #HIGH_GRID} when the configuration is actually
+ *       steep enough to need it. Within whichever grid is chosen, consecutive boxes along a row
+ *       that resolve to the exact SAME height (common even within an uneven configuration, since
+ *       {@link SlantedLayeredGeometry#heightAt} is locally planar within each of the fan's eight
+ *       triangles) are merged into one wider box before the union, cutting the number of {@code
+ *       Shapes.joinUnoptimized} calls {@code optimize()} must later simplify.</li>
+ * </ol>
+ *
+ * <p>{@link LayeredBlock#getShape} (light occlusion, the block-outline cosmetic box, and similar
+ * non-collision uses -- see that method's own doc for the real call sites checked before this
+ * split) no longer calls into this grid machinery AT ALL: it uses {@link #lightOcclusionShape}, a
+ * single O(1) bounding box, since none of those callers need (or, for the outline box, even
+ * visually benefit from) fan-level accuracy. Only {@link LayeredBlock#getCollisionShape} -- the
+ * shape an entity actually, physically collides with -- pays for {@link #build}'s grid.
  *
  * <p>For a floor-anchored cell each box runs from the floor (y=0) up to its sampled height. For a
  * ceiling-anchored cell it is the mirror image: each box runs from its sampled height down to the
@@ -62,27 +95,26 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
 public final class SlantedRampShapes {
     private SlantedRampShapes() {}
 
-    /** Boxes per axis (so {@value #GRID} * {@value #GRID} boxes total) the footprint is decomposed into. */
-    public static final int GRID = 16;
+    /** Grid used for a configuration whose spread (see {@link #spread}) is at or under {@link #LOW_SPREAD_THRESHOLD}. */
+    public static final int LOW_GRID = 4;
+    /** Grid used for anything steeper than {@link #LOW_SPREAD_THRESHOLD}. */
+    public static final int HIGH_GRID = 16;
+    /**
+     * Spread (sixteenths) at or under which {@link #LOW_GRID} alone already keeps the
+     * grid-approximation deviation comfortably small: {@code LOW_GRID}'s measured worst-case
+     * deviation scales with the configuration's own spread (deviation is bounded by the local
+     * height gradient within a box, which itself scales with spread), so a spread this much
+     * smaller than the ~14-sixteenth case round 3 measured keeps the proportionally-scaled
+     * deviation well under one LAYERS unit too.
+     */
+    public static final double LOW_SPREAD_THRESHOLD = 4.0;
 
     /**
-     * MINECRAFT-626 round 4 (John, post-release v0.5.3 Zippy preview): this {@code GRID x GRID}
-     * box union plus {@link VoxelShape#optimize()} is real, measurable per-call CPU cost (John's
-     * own JVM samples pinned it to this class's {@code Shapes.joinUnoptimized} loop and {@code
-     * optimize()} specifically), and {@link LayeredBlock#getShape}/{@code getCollisionShape} are
-     * called far more often than just real player collision checks -- light occlusion and chunk
-     * smoothing during world generation query a layered block's shape too, for every such block
-     * near spawn, well before any player ever joins. {@link #build} is a pure function of {@code
-     * (anchor, corners, ownHeight)} -- the exact three inputs this cache key captures, each
-     * already an exactly-computed, order-independent value (round 3's exact-mean change made
-     * {@code ResolvedCorners} a plain {@code double} record with ordinary bit-identical equality,
-     * not a derived/rounded approximation that could silently miss on what should be "the same"
-     * configuration) -- so memoizing the built {@link VoxelShape} per distinct configuration turns
-     * most real calls into a cache hit instead of a fresh 256-box rebuild: natural terrain
-     * generates long stretches of cells sharing the same or a small number of recurring resolved
-     * corner profiles (flat ground, a shared slope angle), not a unique profile per block.
-     * Bounded (not unbounded) to cap worst-case memory if a world somehow generates an unusually
-     * wide spread of distinct configurations.
+     * MINECRAFT-626 round 4 (first attempt): a plain per-configuration cache. Kept -- it still
+     * helps the real cases it was always going to help (repeated identical configurations, e.g.
+     * flat stretches or a shared slope angle recurring across many cells) -- but is no longer the
+     * ONLY mitigation, since {@link #buildUncached} on its own now also bounds the COLD-build
+     * cost that dominates when most calls genuinely are distinct configurations.
      */
     private static final Cache<ShapeKey, VoxelShape> CACHE = CacheBuilder.newBuilder().maximumSize(4096).build();
 
@@ -99,24 +131,138 @@ public final class SlantedRampShapes {
         }
     }
 
+    /**
+     * A single O(1) bounding box spanning this cell's overall slope range -- for {@link
+     * LayeredBlock#getShape}'s light-occlusion/cosmetic-outline uses, which do not need (or
+     * benefit from) {@link #build}'s fan-accurate grid. For a floor cell: floor (y=0) up to the
+     * HIGHEST of the center and four corners (treating the cell as "as solid as its tallest
+     * point" -- the conservative direction for light occlusion, which otherwise is the one stock
+     * per-layer-count full-cell occlusion already assumes). Mirrored for a ceiling cell.
+     */
+    public static VoxelShape lightOcclusionShape(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+        double highest = max5(corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+        return anchor.isCeiling()
+                ? Block.box(0, 16 - highest, 0, 16, 16, 16)
+                : Block.box(0, 0, 0, 16, highest, 16);
+    }
+
+    /** The spread (max minus min, sixteenths) across this configuration's center and four corners -- how UNEVEN it actually is. */
+    static double spread(CornerHeights.ResolvedCorners corners, double ownHeight) {
+        return max5(corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight)
+                - min5(corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+    }
+
+    private static double max5(double a, double b, double c, double d, double e) {
+        return Math.max(Math.max(Math.max(a, b), Math.max(c, d)), e);
+    }
+
+    private static double min5(double a, double b, double c, double d, double e) {
+        return Math.min(Math.min(Math.min(a, b), Math.min(c, d)), e);
+    }
+
     private static VoxelShape buildUncached(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
         boolean ceiling = anchor.isCeiling();
-        double cellSize = 16.0 / GRID;
-        VoxelShape shape = Shapes.empty();
-        for (int ix = 0; ix < GRID; ix++) {
-            for (int iz = 0; iz < GRID; iz++) {
+        double spread = spread(corners, ownHeight);
+        if (spread == 0.0) {
+            // Perfectly flat (every one of the center and four corners agrees): the whole
+            // footprint is one height, so it is one box, with none of this class's grid cost.
+            return singleBox(0, 0, 16, 16, ceiling, ownHeight);
+        }
+        int grid = spread <= LOW_SPREAD_THRESHOLD ? LOW_GRID : HIGH_GRID;
+        double cellSize = 16.0 / grid;
+        List<VoxelShape> boxes = new ArrayList<>(grid);
+        for (int iz = 0; iz < grid; iz++) {
+            double minZ = iz * cellSize;
+            double centerZFraction = (minZ + cellSize / 2) / 16.0;
+            // Merge a whole run of consecutive same-height columns in this row into one wider
+            // box before joining -- heightAt is locally planar within each of the fan's eight
+            // triangles, so a run of identical sampled heights (not just a fully flat cell) is
+            // common even in an otherwise uneven configuration.
+            int ix = 0;
+            while (ix < grid) {
                 double minX = ix * cellSize;
-                double minZ = iz * cellSize;
                 double centerXFraction = (minX + cellSize / 2) / 16.0;
-                double centerZFraction = (minZ + cellSize / 2) / 16.0;
                 double height = SlantedLayeredGeometry.heightAt(centerXFraction, centerZFraction,
                         corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
-                VoxelShape box = ceiling
-                        ? Block.box(minX, 16 - height, minZ, minX + cellSize, 16, minZ + cellSize)
-                        : Block.box(minX, 0, minZ, minX + cellSize, height, minZ + cellSize);
-                shape = Shapes.joinUnoptimized(shape, box, BooleanOp.OR);
+                int runEnd = ix + 1;
+                while (runEnd < grid) {
+                    double nextCenterXFraction = (runEnd * cellSize + cellSize / 2) / 16.0;
+                    double nextHeight = SlantedLayeredGeometry.heightAt(nextCenterXFraction, centerZFraction,
+                            corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+                    if (nextHeight != height) {
+                        break;
+                    }
+                    runEnd++;
+                }
+                double runMaxX = runEnd * cellSize;
+                boxes.add(singleBox(minX, minZ, runMaxX, minZ + cellSize, ceiling, height));
+                ix = runEnd;
             }
         }
-        return shape.optimize();
+        return unionBalanced(boxes).shape().optimize();
+    }
+
+    /**
+     * MINECRAFT-626 round 5 (John, post-v0.5.4 Zippy join hang): folding the row-merged boxes
+     * into the result one at a time left-to-right ({@code shape = joinUnoptimized(shape, next,
+     * OR)} repeated) was the actual dominant cost {@link #buildUncached} paid, confirmed by a
+     * real one-off benchmark (timed both strategies across increasing box counts; not kept as a
+     * permanent test since it measured wall-clock time, see round 7's note below for why):
+     * each fold step joins the NEXT single box against an accumulator whose own boundary
+     * complexity keeps growing (it already holds every box merged so far), so {@code
+     * Shapes.joinUnoptimized}'s own per-call cost grows with how many boxes came before it -- a
+     * left-to-right fold of {@code n} boxes pays that growing cost {@code n} times, which
+     * measured as roughly quadratic in {@code n}, not linear. Combining the SAME boxes with the
+     * SAME {@code BooleanOp.OR} (a commutative, associative operation, so the grouping cannot
+     * change the result) as a balanced binary tree instead -- pairing up same-sized neighbors
+     * each round instead of growing one ever-larger accumulator -- keeps every join's two
+     * operands close in complexity, which that same one-off benchmark measured as the dominant
+     * fix for this round's real cold-build cost; {@code SlantedRampShapesTest} now enforces the
+     * actual structural property that gave that measurement, permanently (see round 7's note
+     * just below).
+     *
+     * <p>MINECRAFT-626 round 7 (Wroosbit review on PR #12: a wall-clock bound is flaky and does
+     * not deterministically prove the algorithmic property actually fixed): the balanced tree and
+     * the left-to-right fold it replaced perform the exact SAME number of {@code
+     * Shapes.joinUnoptimized} calls for {@code n} boxes -- {@code n-1}, either way -- so a call
+     * COUNT cannot distinguish them; what actually differs, and what avoids the growing-
+     * accumulator cost described above, is the SHAPE of the reduction: a left-to-right fold has
+     * one long chain of depth {@code n-1} (each join's left operand is everything merged so far),
+     * while pairing same-sized neighbors level by level gives a tree of depth {@code
+     * ceil(log2(n))}. {@code rounds} below is exactly that depth -- the number of times the outer
+     * {@code while} loop body below runs, i.e. how many sequential LEVELS of joins this reduction
+     * needs before one shape remains -- returned (not just measured) so a test can assert it
+     * stays logarithmic without timing anything. Package-private, not {@code private}, so {@code
+     * SlantedRampShapesTest} can call this exact method directly with synthetic box lists instead
+     * of only observing it indirectly through {@link #build}.
+     */
+    record UnionResult(VoxelShape shape, int rounds) {
+    }
+
+    static UnionResult unionBalanced(List<VoxelShape> boxes) {
+        if (boxes.isEmpty()) {
+            return new UnionResult(Shapes.empty(), 0);
+        }
+        List<VoxelShape> level = boxes;
+        int rounds = 0;
+        while (level.size() > 1) {
+            List<VoxelShape> next = new ArrayList<>((level.size() + 1) / 2);
+            for (int i = 0; i < level.size(); i += 2) {
+                if (i + 1 < level.size()) {
+                    next.add(Shapes.joinUnoptimized(level.get(i), level.get(i + 1), BooleanOp.OR));
+                } else {
+                    next.add(level.get(i));
+                }
+            }
+            level = next;
+            rounds++;
+        }
+        return new UnionResult(level.get(0), rounds);
+    }
+
+    private static VoxelShape singleBox(double minX, double minZ, double maxX, double maxZ, boolean ceiling, double height) {
+        return ceiling
+                ? Block.box(minX, 16 - height, minZ, maxX, 16, maxZ)
+                : Block.box(minX, 0, minZ, maxX, height, maxZ);
     }
 }
