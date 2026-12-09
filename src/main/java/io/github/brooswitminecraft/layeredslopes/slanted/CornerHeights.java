@@ -104,11 +104,28 @@ public final class CornerHeights {
      * override nor the mean -- this specific cross-anchor-adjacency case isn't addressed by
      * John's three-tier rule, and NEUTRAL preserves this suite's pre-round-3 "don't invent
      * anything, fall back to flat" behavior for it). {@code Kind.EMPTY} for air, else {@code
-     * Kind.FULL} for a solid, non-empty, non-layered block -- see {@link SharedCornerMath}'s own
-     * class doc for the full three-tier precedence rule this feeds.
+     * Kind.FULL} only for a SOLID, FULL-CUBE, non-layered block -- see {@link SharedCornerMath}'s
+     * own class doc for the full three-tier precedence rule this feeds, and {@link
+     * #resolve(BlockState, Anchor, BlockGetter, BlockPos, int)}'s own doc for the round-9
+     * correction to what counts as FULL versus EMPTY.
+     *
+     * <p>MINECRAFT-626 round 10 (no-boot test coverage for the round-9 fix): no parameter here
+     * ever actually carries the CENTER cell's own block identity into this decision -- round 3
+     * already settled that a neighbor's specific registered material never matters, only whether
+     * it is AN eligible {@link LayeredBlock} at all (checked via {@code neighbor.getBlock()
+     * instanceof LayeredBlock} alone) -- so a leftover {@code LayeredBlock} parameter here was
+     * always dead weight, not a real dependency. Removing it means this whole classification can
+     * be exercised against real vanilla {@code BlockState}s (stone, bamboo, a slab, air) with no
+     * mod {@code Block} instance needed at all, which is exactly the no-boot seam {@code
+     * CornerHeightsSolidityTest} uses -- constructing a real registered mod {@code Block} itself
+     * turns out to be impossible after ANY vanilla bootstrap, modded or not: {@code Block}'s own
+     * constructor reserves an "intrusive holder" in the live block registry, which vanilla's own
+     * bootstrap freezes once it finishes -- confirmed empirically, not assumed, by actually
+     * constructing one afterward and reading the real {@code IllegalStateException: Registry is
+     * already frozen} it throws from {@code MappedRegistry#createIntrusiveHolder}.
      */
-    static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor) {
-        return resolve(block, neighbor, anchor, 0);
+    static SharedCornerMath.Cell resolve(BlockState neighbor, Anchor anchor, BlockGetter level, BlockPos pos) {
+        return resolve(neighbor, anchor, level, pos, 0);
     }
 
     /**
@@ -137,8 +154,26 @@ public final class CornerHeights {
      * ceiling cross-Y bridge fail (or spuriously pass) depending on the specific heights involved
      * -- caught only by actually deriving and world-verifying a concrete ceiling example end to
      * end, not by pattern-matching the floor case.
+     *
+     * <p>MINECRAFT-626 round 9 (John, post-v0.5.5 Zippy preview correctness pass): the previous
+     * "air is EMPTY, anything else non-layered is FULL" check wrongly classified every non-solid,
+     * non-full-cube neighbor -- bamboo, flowers, tall grass, torches, and anything else that is
+     * not a normal solid cube, John's examples, not an allowlist -- as a FULL-height override.
+     * Only a SOLID, FULL-CUBE neighbor may force the full-height override; everything else that
+     * isn't an eligible {@link LayeredBlock} (air included) is EMPTY, same tier. {@link
+     * BlockState#isCollisionShapeFullBlock(BlockGetter, BlockPos)} is the idiomatic vanilla check
+     * for exactly this -- it's how vanilla itself distinguishes a normal solid block from anything
+     * with a partial/non-full collision shape (see e.g. {@code BlockBehaviour}'s own
+     * {@code isRedstoneConductor}/{@code isSuffocating} predicates, both built on the same check):
+     * {@code Block.isShapeFullBlock(state.getCollisionShape(...))} under the hood, i.e. "is this
+     * state's own collision shape exactly the full {@code [0,16]} cube" -- true for stone, dirt,
+     * ordinary full grass; false for air, bamboo, flowers, tall grass, torches, slabs, stairs,
+     * fences, and every other non-full shape. {@code level}/{@code pos} are the neighbor's OWN
+     * real position (not the center cell's), matching how a few vanilla full-cube checks (walls,
+     * fences) actually vary by what's touching THEM -- reading the wrong position could silently
+     * misclassify those.
      */
-    private static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor, int dy) {
+    private static SharedCornerMath.Cell resolve(BlockState neighbor, Anchor anchor, BlockGetter level, BlockPos pos, int dy) {
         if (neighbor.getBlock() instanceof LayeredBlock && neighbor.getValue(LayeredBlock.ANCHOR) == anchor) {
             int s = anchor.isCeiling() ? -1 : 1;
             return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + s * dy * 16, s * dy * 16);
@@ -146,7 +181,7 @@ public final class CornerHeights {
         if (neighbor.getBlock() instanceof LayeredBlock) {
             return SharedCornerMath.Cell.NEUTRAL;
         }
-        return neighbor.isAir() ? SharedCornerMath.Cell.EMPTY_SPACE : SharedCornerMath.Cell.FULL_BLOCK;
+        return neighbor.isCollisionShapeFullBlock(level, pos) ? SharedCornerMath.Cell.FULL_BLOCK : SharedCornerMath.Cell.EMPTY_SPACE;
     }
 
     /**
@@ -180,28 +215,29 @@ public final class CornerHeights {
      * an eligible LAYERED partner -- a natural terrain step routinely puts the actual touching
      * eligible layered column at an adjacent Y, never the center's own (MINECRAFT-626: a natural
      * four-column corner where two columns meet only because one sits a block higher/lower than
-     * the other). {@link #resolve(LayeredBlock, BlockState, Anchor, int)} re-expresses a cross-Y
-     * find's height in the center's own Y frame so it stays directly comparable regardless of
-     * which Y it was actually found at. Every candidate position goes through {@link
-     * #resolveLoadedState} first, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge,
-     * diagonal, or a different Y in the same already-loaded column alike -- is always treated as
-     * neutral rather than read.
+     * the other). {@link #resolve(BlockState, Anchor, BlockGetter, BlockPos, int)} re-expresses a
+     * cross-Y find's height in the center's own Y frame so it stays directly comparable
+     * regardless of which Y it was actually found at. Every candidate position goes through
+     * {@link #resolveLoadedState} first, so an unloaded (or unsafe-to-synchronously-read) chunk
+     * -- edge, diagonal, or a different Y in the same already-loaded column alike -- is always
+     * treated as neutral rather than read.
      */
-    private static SharedCornerMath.Cell resolveNeighbor(BlockGetter level, BlockPos pos, LayeredBlock block, Anchor anchor) {
+    private static SharedCornerMath.Cell resolveNeighbor(BlockGetter level, BlockPos pos, Anchor anchor) {
         BlockState sameY = resolveLoadedState(level, pos);
         if (sameY == null) {
             return SharedCornerMath.Cell.NEUTRAL;
         }
-        SharedCornerMath.Cell classified = resolve(block, sameY, anchor, 0);
+        SharedCornerMath.Cell classified = resolve(sameY, anchor, level, pos, 0);
         if (classified.kind() != SharedCornerMath.Kind.NEUTRAL) {
             return classified;
         }
         for (int dy : CROSS_Y_DY) {
-            BlockState neighbor = resolveLoadedState(level, pos.above(dy));
+            BlockPos abovePos = pos.above(dy);
+            BlockState neighbor = resolveLoadedState(level, abovePos);
             if (neighbor == null) {
                 continue;
             }
-            SharedCornerMath.Cell resolved = resolve(block, neighbor, anchor, dy);
+            SharedCornerMath.Cell resolved = resolve(neighbor, anchor, level, abovePos, dy);
             if (resolved.eligible()) {
                 return resolved;
             }
@@ -213,18 +249,18 @@ public final class CornerHeights {
      * Computes all four shared corner heights for the cell at {@code pos}, bridging only with
      * neighbors anchored the same way as {@code self} (see class doc).
      */
-    public static Corners sample(BlockGetter level, BlockPos pos, LayeredBlock block, BlockState self) {
+    public static Corners sample(BlockGetter level, BlockPos pos, BlockState self) {
         Anchor anchor = self.getValue(LayeredBlock.ANCHOR);
-        SharedCornerMath.Cell center = resolve(block, self, anchor);
+        SharedCornerMath.Cell center = resolve(self, anchor, level, pos);
 
-        SharedCornerMath.Cell north = resolveNeighbor(level, pos.north(), block, anchor);
-        SharedCornerMath.Cell south = resolveNeighbor(level, pos.south(), block, anchor);
-        SharedCornerMath.Cell west = resolveNeighbor(level, pos.west(), block, anchor);
-        SharedCornerMath.Cell east = resolveNeighbor(level, pos.east(), block, anchor);
-        SharedCornerMath.Cell northWest = resolveNeighbor(level, pos.north().west(), block, anchor);
-        SharedCornerMath.Cell northEast = resolveNeighbor(level, pos.north().east(), block, anchor);
-        SharedCornerMath.Cell southWest = resolveNeighbor(level, pos.south().west(), block, anchor);
-        SharedCornerMath.Cell southEast = resolveNeighbor(level, pos.south().east(), block, anchor);
+        SharedCornerMath.Cell north = resolveNeighbor(level, pos.north(), anchor);
+        SharedCornerMath.Cell south = resolveNeighbor(level, pos.south(), anchor);
+        SharedCornerMath.Cell west = resolveNeighbor(level, pos.west(), anchor);
+        SharedCornerMath.Cell east = resolveNeighbor(level, pos.east(), anchor);
+        SharedCornerMath.Cell northWest = resolveNeighbor(level, pos.north().west(), anchor);
+        SharedCornerMath.Cell northEast = resolveNeighbor(level, pos.north().east(), anchor);
+        SharedCornerMath.Cell southWest = resolveNeighbor(level, pos.south().west(), anchor);
+        SharedCornerMath.Cell southEast = resolveNeighbor(level, pos.south().east(), anchor);
 
         return new Corners(
                 SharedCornerMath.junctionHeight(northWest, north, west, center),

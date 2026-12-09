@@ -160,6 +160,12 @@ public class LayeredSlopesMod {
         // rendering in agreement with the server's authoritative collision shaping -- see
         // SlantedSlopesConfig's class doc and PR #7 review (second round).
         modContainer.registerConfig(ModConfig.Type.SERVER, SlantedSlopesConfig.SPEC);
+        // MINECRAFT-626 round 10: these three keep SlantedSlopesConfig#isEnabled's own cached
+        // flag current (load, reload/sync, unload) -- see that class's own doc for why reading
+        // the live ModConfigSpec value directly at query time was a race.
+        modEventBus.addListener(SlantedSlopesConfig::onLoad);
+        modEventBus.addListener(SlantedSlopesConfig::onReload);
+        modEventBus.addListener(SlantedSlopesConfig::onUnload);
         LOGGER.info("Layered Slopes loaded");
     }
 

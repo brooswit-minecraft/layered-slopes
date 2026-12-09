@@ -163,7 +163,7 @@ public class LayeredBlock extends Block {
      */
     public CornerHeights.ResolvedCorners resolvedCorners(BlockState state, BlockGetter level, BlockPos pos) {
         int ownHeight = state.getValue(LAYERS);
-        CornerHeights.Corners corners = CornerHeights.sample(level, pos, this, state);
+        CornerHeights.Corners corners = CornerHeights.sample(level, pos, state);
         return CornerHeights.resolve(corners, ownHeight);
     }
 
@@ -172,12 +172,18 @@ public class LayeredBlock extends Block {
         // Deliberately NOT gated on SlantedSlopesConfig: vanilla's BlockBehaviour.BlockStateBase
         // constructor calls this eagerly, once per state, at block REGISTRATION time (confirmed
         // live -- a real runGameTestServer boot crashed here with "Cannot get config value before
-        // config is loaded", since RegisterEvent fires well before common configs are loaded). A
-        // config read here is simply never safe, unlike getShape/getCollisionShape above (both
-        // read lazily, per query, long after the game has finished loading). Always true, same as
-        // every layered block before MINECRAFT-625 -- a config-off-by-default perf/lighting nuance
-        // when slanted mode is enabled (the cached occlusion value then reflects the flat shape,
-        // not the live slanted one), never a correctness break.
+        // config is loaded", since RegisterEvent fires well before common configs are loaded, back
+        // when SlantedSlopesConfig#isEnabled let that exception propagate instead of returning
+        // false -- round 9 fixed isEnabled itself to be safe at any point in the config's
+        // lifecycle, so THAT specific crash can no longer happen here either way). The REAL reason
+        // to still never call isEnabled() here even now: this method's result is cached ONCE per
+        // BlockState forever by vanilla's own BlockBehaviour.Cache, at registration time, before
+        // the config has ever loaded -- isEnabled() would unconditionally read as false at that
+        // moment regardless of the player's actual later setting, permanently baking in the
+        // OFF-config behavior for this cached value no matter what gets toggled afterward. Always
+        // true, same as every layered block before MINECRAFT-625 -- a config-off-by-default
+        // perf/lighting nuance when slanted mode is enabled (the cached occlusion value then
+        // reflects the flat shape, not the live slanted one), never a correctness break.
         return true;
     }
 

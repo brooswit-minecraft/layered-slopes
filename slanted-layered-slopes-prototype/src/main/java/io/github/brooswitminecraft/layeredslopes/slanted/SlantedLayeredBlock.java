@@ -119,7 +119,7 @@ public class SlantedLayeredBlock extends LayeredBlock implements EntityBlock {
      */
     public CornerHeights.ResolvedCorners resolvedCorners(BlockState state, BlockGetter level, BlockPos pos) {
         int ownHeight = state.getValue(LAYERS);
-        CornerHeights.Corners corners = CornerHeights.sample(level, pos, this, state);
+        CornerHeights.Corners corners = CornerHeights.sample(level, pos, state);
         return CornerHeights.resolve(corners, ownHeight);
     }
 

@@ -69,9 +69,9 @@ public final class SlantedLayeredBlockGameTests {
 
         // "low"'s east edge corners (NE, SE) and "high"'s west edge corners (NW, SW) are the exact
         // same two shared corners -- both cells must agree on both.
-        CornerHeights.Corners fromLow = CornerHeights.sample(helper.getLevel(), lowAbs, block,
+        CornerHeights.Corners fromLow = CornerHeights.sample(helper.getLevel(), lowAbs,
                 helper.getLevel().getBlockState(lowAbs));
-        CornerHeights.Corners fromHigh = CornerHeights.sample(helper.getLevel(), highAbs, block,
+        CornerHeights.Corners fromHigh = CornerHeights.sample(helper.getLevel(), highAbs,
                 helper.getLevel().getBlockState(highAbs));
 
         helper.assertTrue(fromLow.ne().isPresent() && fromHigh.nw().isPresent(),
