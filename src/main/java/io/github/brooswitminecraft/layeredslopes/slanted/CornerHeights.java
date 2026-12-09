@@ -78,16 +78,20 @@ public final class CornerHeights {
 
     /**
      * Resolves {@code corners} against {@code ownHeight}, the cell's own flat (non-bridged)
-     * height, clamped per-corner to this cell's own local range (see {@link
-     * SharedCornerMath#clampToLocalCell} for why MINECRAFT-626's cross-Y neighbor search makes
-     * that clamp necessary here).
+     * height. No clamping needed: {@link SharedCornerMath#junctionHeight} only ever returns a
+     * value that's already representable by every participant it bridged -- this cell (always a
+     * {@code dy == 0} participant in every call {@link #sample} makes) included -- so any present
+     * value here is already within this cell's own {@code [0,16]} range (MINECRAFT-626 Wroosbit
+     * review on PR #9: clamping a value that fell outside only ONE participant's own window used
+     * to silently substitute a different, non-matching value for that side instead of leaving the
+     * corner unbridged).
      */
     public static ResolvedCorners resolve(Corners corners, int ownHeight) {
         return new ResolvedCorners(
-                SharedCornerMath.clampToLocalCell(corners.nw().orElse(ownHeight)),
-                SharedCornerMath.clampToLocalCell(corners.ne().orElse(ownHeight)),
-                SharedCornerMath.clampToLocalCell(corners.sw().orElse(ownHeight)),
-                SharedCornerMath.clampToLocalCell(corners.se().orElse(ownHeight)));
+                corners.nw().orElse(ownHeight),
+                corners.ne().orElse(ownHeight),
+                corners.sw().orElse(ownHeight),
+                corners.se().orElse(ownHeight));
     }
 
     /**
@@ -102,15 +106,37 @@ public final class CornerHeights {
 
     /**
      * {@code dy} re-expresses a neighbor found {@code dy} blocks above/below the center cell's own
-     * Y into the center's frame (MINECRAFT-626: see {@link #resolveNeighbor}) by shifting a whole
-     * block (16 sixteenths) per {@code dy}, so two eligible cells at different world Y but the same
-     * effective world-space reference surface still compare equal.
+     * Y into the center's frame (MINECRAFT-626: see {@link #resolveNeighbor}), so two eligible
+     * cells at different world Y but the same effective world-space reference surface still
+     * compare equal -- in BOTH {@link SharedCornerMath.Cell}'s {@code height} and {@code
+     * windowLow}, with the SAME sign, because they are the same {@code s*height} transform
+     * applied to two different base quantities (the raw height, and the cell's own {@code [0,16]}
+     * span) and so must move together, not independently:
+     *
+     * <p>A FLOOR cell's reference surface (its top) is {@code Y*16 + height} -- i.e. {@code
+     * s = +1} -- so a neighbor's height, AND its own {@code [0,16]} window, both shift by {@code
+     * +dy*16} to land in the center's frame: {@code height' = height + dy*16}, {@code windowLow =
+     * dy*16}.
+     *
+     * <p>A CEILING cell's reference surface (its underside) is {@code Y*16 + (16 - height)} --
+     * i.e. {@code s = -1} -- so solving {@code centerY*16 + (16-centerHeight) = (centerY+dy)*16 +
+     * (16-neighborHeight)} for what height the center frame would need gives {@code neighborHeight
+     * - dy*16}, and -- confirmed by directly deriving what RANGE that shifted value can actually
+     * take as {@code neighborHeight} ranges over its own real {@code [0,16]}: {@code [-dy*16,
+     * -dy*16+16]}, NOT {@code [dy*16, dy*16+16]} -- the window must shift by that SAME {@code -1}
+     * factor too: {@code windowLow = -dy*16}. Giving {@code height} the ceiling sign while leaving
+     * {@code windowLow} unsigned (an earlier draft of this fix did exactly that) checks the
+     * correctly-shifted height against the WRONG window, which can silently make every real
+     * ceiling cross-Y bridge fail (or spuriously pass) depending on the specific heights involved
+     * -- caught only by actually deriving and world-verifying a concrete ceiling example end to
+     * end, not by pattern-matching the floor case.
      */
     private static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor, int dy) {
         if (!neighbor.is(block) || neighbor.getValue(LayeredBlock.ANCHOR) != anchor) {
             return SharedCornerMath.Cell.INELIGIBLE;
         }
-        return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + dy * 16);
+        int s = anchor.isCeiling() ? -1 : 1;
+        return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + s * dy * 16, s * dy * 16);
     }
 
     /**

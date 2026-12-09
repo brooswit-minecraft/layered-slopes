@@ -168,56 +168,83 @@ class SharedCornerMathTest {
         }
     }
 
+    /**
+     * MINECRAFT-626 (Wroosbit review on PR #9): a cross-Y bridge must resolve to EXACTLY one
+     * world-space vertex for both participants, never a clamped approximation that lets one side
+     * land 1/16 of a block off from the other. {@code junctionHeight}/{@code edgeMidpoint} now
+     * enforce this directly -- a candidate only bridges if it's representable by EVERY eligible
+     * cell's own window ({@link Cell#isRepresentable}) -- rather than {@code CornerHeights}
+     * clamping a value that fell outside just one side's window after the fact. This end-to-end
+     * case is the natural-terrain-step scenario from the original finding: a center cell at local
+     * height 14, and the ACTUAL bridging neighbor one block higher with local height 2. Computed
+     * independently from each side (mirroring the two separate {@code CornerHeights.sample} calls
+     * each cell would make) and converted to world sixteenths via each anchor's own reference-
+     * surface formula ({@code Y*16 + height} for floor, {@code Y*16 + (16 - height)} for ceiling)
+     * to confirm they land on the exact same world point, not just within rounding of it.
+     */
     @Test
-    void clampToLocalCellLeavesInRangeHeightsUnchanged() {
-        // [MIN_LAYERS, MAX_LAYERS] = [1,16] is the SAME domain every real (non-shifted) height
-        // already lives in throughout this codebase (LAYERS is never 0 -- see Cell's own
-        // pre-existing [MIN_LAYERS,MAX_LAYERS] validation) -- 0 is not an in-range value here.
-        assertEquals(1, SharedCornerMath.clampToLocalCell(1));
-        assertEquals(8, SharedCornerMath.clampToLocalCell(8));
-        assertEquals(16, SharedCornerMath.clampToLocalCell(16));
+    void crossYStepResolvesToExactlyOneWorldHeightForFloor() {
+        int centerY = 5, neighborY = 6; // neighbor one block ABOVE center (dy = +1 for floor)
+        int centerOwnHeight = 14, neighborOwnHeight = 2;
+
+        // Center's own corner: its own flat height, plus the neighbor re-expressed in its frame
+        // (floor: height' = height + dy*16 = 2 + 16 = 18; window' = dy*16 = 16).
+        OptionalInt centerCorner = SharedCornerMath.junctionHeight(
+                Cell.of(centerOwnHeight), Cell.of(centerOwnHeight), Cell.of(neighborOwnHeight + 16, 16), Cell.of(neighborOwnHeight + 16, 16));
+        assertTrue(centerCorner.isPresent());
+
+        // Neighbor's own corner: its own flat height, plus the center re-expressed in ITS frame
+        // (dy = -1 relative to the neighbor: height' = height - 16 = 14 - 16 = -2; window' = -16).
+        OptionalInt neighborCorner = SharedCornerMath.junctionHeight(
+                Cell.of(neighborOwnHeight), Cell.of(neighborOwnHeight), Cell.of(centerOwnHeight - 16, -16), Cell.of(centerOwnHeight - 16, -16));
+        assertTrue(neighborCorner.isPresent());
+
+        int centerWorld = centerY * 16 + centerCorner.getAsInt();
+        int neighborWorld = neighborY * 16 + neighborCorner.getAsInt();
+        assertEquals(centerWorld, neighborWorld, "floor cross-Y bridge must meet at exactly one world height");
+        assertEquals(96, centerWorld);
     }
 
     @Test
-    void clampToLocalCellCapsAboveMaxToTheCeiling() {
-        // MINECRAFT-626: a junction resolved from a neighbor one block ABOVE this cell can land
-        // above this cell's own ceiling (e.g. this cell's own height 14 averaged with a shifted
-        // neighbor height of 18 -- 2 sixteenths above this cell's own top -- is 16, right at the
-        // boundary; anything higher than that must still cap at 16, never poke through).
-        assertEquals(16, SharedCornerMath.clampToLocalCell(18));
-        assertEquals(16, SharedCornerMath.clampToLocalCell(32));
+    void crossYStepResolvesToExactlyOneWorldHeightForCeiling() {
+        // Unlike the floor case, reusing the SAME (14,2) pair does not work here: ceiling's -1
+        // sign flips which pairing stays within MAX_BRIDGE_DELTA, catching a real would-be bug in
+        // an earlier draft of this test (not of the production code) the hard way -- it tripped
+        // the ordinary cliff-delta check, not the new window check. Re-derived from scratch so
+        // that BOTH the cliff delta and the exact-boundary window land correctly: center height 2,
+        // neighbor height 14 (centerOwnHeight + neighborOwnHeight == 16 is what makes center's own
+        // computed corner land exactly on the window boundary 0).
+        int centerY = 5, neighborY = 6; // neighbor one block ABOVE center (dy = +1)
+        int centerOwnHeight = 2, neighborOwnHeight = 14;
+
+        // Ceiling's sign is -1: height' = height - dy*16 = 14 - 16 = -2; window' = -dy*16 = -16.
+        OptionalInt centerCorner = SharedCornerMath.junctionHeight(
+                Cell.of(centerOwnHeight), Cell.of(centerOwnHeight), Cell.of(neighborOwnHeight - 16, -16), Cell.of(neighborOwnHeight - 16, -16));
+        assertTrue(centerCorner.isPresent());
+
+        // From the neighbor's side, dy = -1 relative to it, still ceiling sign -1:
+        // height' = height - (-1)*16 = 2 + 16 = 18; window' = -(-1)*16 = 16.
+        OptionalInt neighborCorner = SharedCornerMath.junctionHeight(
+                Cell.of(neighborOwnHeight), Cell.of(neighborOwnHeight), Cell.of(centerOwnHeight + 16, 16), Cell.of(centerOwnHeight + 16, 16));
+        assertTrue(neighborCorner.isPresent());
+
+        int centerWorld = centerY * 16 + (16 - centerCorner.getAsInt());
+        int neighborWorld = neighborY * 16 + (16 - neighborCorner.getAsInt());
+        assertEquals(centerWorld, neighborWorld, "ceiling cross-Y bridge must meet at exactly one world height");
+        assertEquals(96, centerWorld);
     }
 
     @Test
-    void clampToLocalCellCapsBelowMinToTheFloor() {
-        // Caps at MIN_LAYERS (1), not a literal geometric 0 -- consistent with every real LAYERS
-        // value already being >= 1 throughout this codebase (a layered block can never represent
-        // "0 layers"), so a bridged corner never renders a fully-degenerate zero-height sliver
-        // either; this is at most a 1/16-block approximation right at the extreme boundary case.
-        assertEquals(1, SharedCornerMath.clampToLocalCell(-2));
-        assertEquals(1, SharedCornerMath.clampToLocalCell(-16));
-        assertEquals(1, SharedCornerMath.clampToLocalCell(0));
-    }
-
-    @Test
-    void crossYStepTouchesNearTheSharedBoundary() {
-        // The natural-terrain-step case end to end: a center cell at local height 14, and the
-        // ACTUAL bridging neighbor one block higher with local height 2 (fed into this junction
-        // already shifted into the center's frame: 2 + 1*16 = 18, mirroring what
-        // CornerHeights.resolve(..., dy) computes). The shared junction height averages to 16 --
-        // exactly the center's own ceiling, which clampToLocalCell leaves unchanged. From the
-        // neighbor's own side, this same vertex resolves to (14 - 16 + 2) / 2 = 0, clamped to this
-        // codebase's floor convention of 1 (see clampToLocalCellCapsBelowMinToTheFloor) -- so both
-        // cells independently land within 1/16 of the single world point where a center cell's
-        // ceiling meets a one-block-higher neighbor's floor, confirming they actually meet (not a
-        // perfect zero-error touch, but the closest approximation either cell's own [1,16]-bounded
-        // geometry can represent).
-        OptionalInt centerSide = SharedCornerMath.junctionHeight(Cell.of(14), Cell.of(14), Cell.of(18), Cell.of(18));
-        assertTrue(centerSide.isPresent());
-        assertEquals(16, SharedCornerMath.clampToLocalCell(centerSide.getAsInt()));
-
-        OptionalInt neighborSide = SharedCornerMath.junctionHeight(Cell.of(2), Cell.of(2), Cell.of(-2), Cell.of(-2));
-        assertTrue(neighborSide.isPresent());
-        assertEquals(1, SharedCornerMath.clampToLocalCell(neighborSide.getAsInt()));
+    void crossYCandidateOutsideOneParticipantsWindowStaysUnbridged() {
+        // MINECRAFT-626 (Wroosbit review): the bug this replaces -- a candidate that the OLD
+        // clamp would have silently substituted a different value for one side -- must now
+        // resolve to unbridged instead, even when the cliff-delta check alone would have allowed
+        // it through. Center height 16 (its own ceiling already) and a shifted neighbor height of
+        // 18 differ by only 2 (well under MAX_BRIDGE_DELTA), so the OLD check alone would not have
+        // caught this: candidate = (16+16+18+18)/4 = 17, which is within MAX_BRIDGE_DELTA of every
+        // cell but falls OUTSIDE the center's own [0,16] window (17 > 16) -- exactly the case a
+        // clamp would have silently rounded down to 16 for the center while the neighbor kept 18.
+        OptionalInt result = SharedCornerMath.junctionHeight(Cell.of(16), Cell.of(16), Cell.of(18, 16), Cell.of(18, 16));
+        assertFalse(result.isPresent());
     }
 }

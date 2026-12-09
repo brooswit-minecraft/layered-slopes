@@ -16,9 +16,10 @@ bump: patch
   symptom is reverted.
 - A natural terrain step where two eligible layered columns meet only
   because one sits a block higher/lower than the other now bridges to one
-  shared corner height (clamped to each column's own renderable range),
-  instead of staying unbridged just because the neighbor wasn't at the exact
-  same world Y.
+  exact shared world-space corner height when both columns' own geometry can
+  represent it, and otherwise stays unbridged (never a mismatched
+  approximation on one side), instead of staying unbridged just because the
+  neighbor wasn't at the exact same world Y.
 - A ceiling-anchored layered block's side walls now wind correctly; they
   no longer render back-face-culled/see-through from the expected viewing
   angle.
