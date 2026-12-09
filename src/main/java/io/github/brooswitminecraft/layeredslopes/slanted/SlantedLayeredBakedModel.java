@@ -7,8 +7,6 @@ import javax.annotation.Nullable;
 
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.block.model.ItemOverrides;
-import net.minecraft.client.renderer.block.model.ItemTransforms;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
@@ -16,6 +14,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.client.model.BakedModelWrapper;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.client.model.pipeline.QuadBakingVertexConsumer;
 
@@ -49,12 +48,35 @@ import io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredGeometry.
  * never cached on this model instance -- so corner heights can never drift out of sync with
  * {@link LayeredBlock#getCollisionShape}, which reads the exact same {@link
  * LayeredBlock#resolvedCorners}.
+ *
+ * <p>MINECRAFT-626: extends {@link BakedModelWrapper} rather than implementing {@link BakedModel}
+ * directly -- this class used to do the latter, delegating only the handful of methods it
+ * happened to call out explicitly, which silently missed {@code getRenderTypes(BlockState,
+ * RandomSource, ModelData)}. Every state of every {@link LayeredBlock} gets wrapped in this model
+ * UNCONDITIONALLY by {@link SlantedLayeredClientEvents} regardless of {@link
+ * SlantedSlopesConfig#isEnabled()}, so a missed delegation here corrupts rendering even with the
+ * feature flag off. {@code BakedModel}'s own default for that method defers to {@code
+ * ItemBlockRenderTypes.getRenderLayers(state)}, which only knows about a small vanilla-hardcoded
+ * block map and falls back to {@code RenderType.solid()} for anything else -- including every
+ * layered block here. The REAL original model (baked from this block's {@code render_type:
+ * "minecraft:cutout_mipped"} model JSON) overrides that method correctly, but this wrapper was
+ * never forwarding to it, so the chunk renderer used {@code solid()} instead of {@code
+ * cutoutMipped()} for every wrapped state. For layered grass's two-pass model specifically (a
+ * base dirt-colored side quad plus a separately tinted, partially-transparent overlay quad -- see
+ * {@code layered_grass_floor_N.json}), rendering via the solid pass means the overlay texture's
+ * transparent pixels are no longer alpha-tested away: they paint through as their stored RGB,
+ * which for this overlay texture is black -- exactly the "solid black side bands" symptom, and
+ * exactly what this mod's own model-generator script already anticipated in a comment ("the
+ * overlay texture has transparent pixels; in the solid layer they render black") when it set
+ * {@code render_type} in the first place. {@link BakedModelWrapper} delegates every method
+ * (including {@code getRenderTypes}, {@code getRenderPasses}, and the {@code TriState} AO
+ * overload) to {@link #originalModel} by default, so only the two methods actually being changed
+ * need overriding here, and no future NeoForge-added {@code BakedModel} method can be silently
+ * missed the same way again.
  */
-public final class SlantedLayeredBakedModel implements BakedModel {
-    private final BakedModel original;
-
+public final class SlantedLayeredBakedModel extends BakedModelWrapper<BakedModel> {
     public SlantedLayeredBakedModel(BakedModel original) {
-        this.original = original;
+        super(original);
     }
 
     @Override
@@ -67,17 +89,11 @@ public final class SlantedLayeredBakedModel implements BakedModel {
     }
 
     @Override
-    @Deprecated
-    public List<BakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction direction, RandomSource random) {
-        return original.getQuads(state, direction, random);
-    }
-
-    @Override
     public List<BakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource rand,
             ModelData data, @Nullable RenderType renderType) {
         CornerHeights.ResolvedCorners corners = data.get(SlantedCornersProperty.CORNERS);
         if (corners == null || state == null || !(state.getBlock() instanceof LayeredBlock)) {
-            return original.getQuads(state, side, rand, data, renderType);
+            return originalModel.getQuads(state, side, rand, data, renderType);
         }
         boolean ceiling = state.getValue(LayeredBlock.ANCHOR) == Anchor.CEILING;
         return switch (FaceRoute.of(side, ceiling)) {
@@ -100,7 +116,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
             // symptom. Filter it down to only the faces this model has no generated replacement
             // for.
             case DELEGATE_NULL -> unreplacedNullBucketQuads(state, rand, data, renderType, ceiling);
-            case DELEGATE_FLAT, DELEGATE_OTHER -> original.getQuads(state, side, rand, data, renderType);
+            case DELEGATE_FLAT, DELEGATE_OTHER -> originalModel.getQuads(state, side, rand, data, renderType);
             case GENERATED_CAP -> capQuads(state, rand, corners, ceiling, renderType);
             case GENERATED_SIDE -> sideQuads(state, rand, corners, ceiling, side, renderType);
         };
@@ -188,7 +204,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
     private List<BakedQuad> unreplacedNullBucketQuads(BlockState state, RandomSource rand, ModelData data,
             @Nullable RenderType renderType, boolean ceiling) {
         Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
-        List<BakedQuad> stock = original.getQuads(state, null, rand, data, renderType);
+        List<BakedQuad> stock = originalModel.getQuads(state, null, rand, data, renderType);
         List<BakedQuad> kept = new ArrayList<>(stock.size());
         for (BakedQuad quad : stock) {
             Direction face = quad.getDirection();
@@ -215,7 +231,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
      */
     private List<BakedQuad> referenceQuads(BlockState state, RandomSource rand, Direction direction) {
         List<BakedQuad> matches = new ArrayList<>();
-        for (BakedQuad quad : original.getQuads(state, direction, rand)) {
+        for (BakedQuad quad : originalModel.getQuads(state, direction, rand)) {
             if (quad.getDirection() == direction) {
                 matches.add(quad);
             }
@@ -223,7 +239,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
         if (!matches.isEmpty()) {
             return matches;
         }
-        for (BakedQuad quad : original.getQuads(state, null, rand)) {
+        for (BakedQuad quad : originalModel.getQuads(state, null, rand)) {
             if (quad.getDirection() == direction) {
                 matches.add(quad);
             }
@@ -236,7 +252,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
         Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
         List<BakedQuad> references = referenceQuads(state, rand, capFace);
         BakedQuad reference = references.isEmpty() ? null : references.get(0);
-        TextureAtlasSprite sprite = reference != null ? reference.getSprite() : original.getParticleIcon();
+        TextureAtlasSprite sprite = reference != null ? reference.getSprite() : originalModel.getParticleIcon();
         int tintIndex = reference != null ? reference.getTintIndex() : -1;
 
         // A ceiling underside's triangles must wind in the REVERSED order from a floor top's --
@@ -298,29 +314,53 @@ public final class SlantedLayeredBakedModel implements BakedModel {
 
         List<BakedQuad> references = referenceQuads(state, rand, direction);
         if (references.isEmpty()) {
-            return List.of(sideQuad(original.getParticleIcon(), -1, direction, nx, nz,
-                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY));
+            return List.of(sideQuad(originalModel.getParticleIcon(), -1, direction, nx, nz,
+                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY, ceiling));
         }
         List<BakedQuad> quads = new ArrayList<>(references.size());
         for (BakedQuad reference : references) {
             quads.add(sideQuad(reference.getSprite(), reference.getTintIndex(), direction, nx, nz,
-                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY));
+                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY, ceiling));
         }
         return quads;
     }
 
+    /**
+     * MINECRAFT-626: {@code ceiling} reverses the emitted vertex order, exactly like {@link
+     * #capQuads}'s {@code clockwiseVertexOrder(corners, ceiling)} already does for the cap face,
+     * and for the same underlying reason (see {@link SlantedLayeredGeometry}'s class doc: a
+     * triangle's geometric-normal Y-component depends only on X/Z, never Y, so remapping {@code
+     * flatY}/{@code leftY}/{@code rightY} alone for the ceiling case can NOT flip which way this
+     * quad's WINDING faces -- confirmed by hand-computing the cross product for both anchors: the
+     * floor vertex order's two triangles correctly cross-product to this face's own outward
+     * normal, but the identical order with ceiling's Y values flips that cross product to the
+     * OPPOSITE sign, even though {@link #vertex}'s explicit per-vertex normal (used only for
+     * shading, never for winding/back-face culling) stays the same regardless of anchor). Without
+     * this, a ceiling cell's side walls wind backwards: back-face culled from the correct viewing
+     * angle and visible (or see-through, depending on the GL state in play) from the wrong one --
+     * the MINECRAFT-626 "see-through polygons" finding on the ceiling preview. Reversing the full
+     * 4-vertex sequence (not just swapping two of them) flips the sign of BOTH triangles this
+     * quad's buffer triangulates into ({0,1,2} and {0,2,3}), the same reversal trick
+     * {@code clockwiseVertexOrder} already relies on.
+     */
     private static BakedQuad sideQuad(TextureAtlasSprite sprite, int tintIndex, Direction direction, float nx, float nz,
-            float leftX, float leftZ, float leftY, float rightX, float rightZ, float rightY, float flatY) {
+            float leftX, float leftZ, float leftY, float rightX, float rightZ, float rightY, float flatY, boolean ceiling) {
         QuadBakingVertexConsumer consumer = new QuadBakingVertexConsumer();
         consumer.setDirection(direction);
         consumer.setSprite(sprite);
         consumer.setTintIndex(tintIndex);
         consumer.setShade(true);
         consumer.setHasAmbientOcclusion(true);
-        vertex(consumer, sprite, leftX, flatY, leftZ, 0f, 1f, nx, 0f, nz);
-        vertex(consumer, sprite, rightX, flatY, rightZ, 1f, 1f, nx, 0f, nz);
-        vertex(consumer, sprite, rightX, rightY, rightZ, 1f, 0f, nx, 0f, nz);
-        vertex(consumer, sprite, leftX, leftY, leftZ, 0f, 0f, nx, 0f, nz);
+        float[][] vertices = {
+            {leftX, flatY, leftZ, 0f, 1f},
+            {rightX, flatY, rightZ, 1f, 1f},
+            {rightX, rightY, rightZ, 1f, 0f},
+            {leftX, leftY, leftZ, 0f, 0f},
+        };
+        for (int i = 0; i < vertices.length; i++) {
+            float[] v = vertices[ceiling ? vertices.length - 1 - i : i];
+            vertex(consumer, sprite, v[0], v[1], v[2], v[3], v[4], nx, 0f, nz);
+        }
         return consumer.bakeQuad();
     }
 
@@ -332,45 +372,4 @@ public final class SlantedLayeredBakedModel implements BakedModel {
                 .setNormal(nx, ny, nz);
     }
 
-    @Override
-    public boolean useAmbientOcclusion() {
-        return original.useAmbientOcclusion();
-    }
-
-    @Override
-    public boolean isGui3d() {
-        return original.isGui3d();
-    }
-
-    @Override
-    public boolean usesBlockLight() {
-        return original.usesBlockLight();
-    }
-
-    @Override
-    public boolean isCustomRenderer() {
-        return original.isCustomRenderer();
-    }
-
-    @Override
-    @Deprecated
-    public TextureAtlasSprite getParticleIcon() {
-        return original.getParticleIcon();
-    }
-
-    @Override
-    public TextureAtlasSprite getParticleIcon(ModelData data) {
-        return original.getParticleIcon(data);
-    }
-
-    @Override
-    @Deprecated
-    public ItemTransforms getTransforms() {
-        return original.getTransforms();
-    }
-
-    @Override
-    public ItemOverrides getOverrides() {
-        return original.getOverrides();
-    }
 }
