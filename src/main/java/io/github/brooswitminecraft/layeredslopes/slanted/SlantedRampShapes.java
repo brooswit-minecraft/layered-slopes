@@ -210,6 +210,38 @@ public final class SlantedRampShapes {
      * construction mostly ran during the tick it STARTED in -- discarding it from the per-tick
      * total is the conservative direction (it can only make a reported tick total an
      * UNDERCOUNT, never an overcount that overstates this round's own diagnosis).
+     *
+     * <p>MINECRAFT-626 round 14 (self-review on PR #14 @ 7b4f257): round 13 closed the case of a
+     * build straddling a reset from its OWN perspective, but left the mirror case open: a cold
+     * build dispatched by some OTHER main-thread {@code Pre} listener that runs BEFORE this
+     * class's own {@link #beginServerTick} (the exact listener-ordering gap round 13's own doc
+     * already identified) completes entirely within the PRIOR generation -- its own start/finish
+     * generations match, so round 13's check correctly does NOT flag it as a boundary crossing --
+     * and gets added, correctly, to {@link #COLD_BUILD_NANOS_THIS_TICK} for that prior
+     * generation. The gap: if {@code ServerTickEvent.Post} (which reads this value, once, per
+     * tick) had ALREADY fired for that prior tick before this extra time was added -- e.g. this
+     * extra cold build happened in the brief window between the previous tick's own {@code Post}
+     * and the FOLLOWING {@code Pre} -- that time is real, correctly attributed to the generation
+     * it belonged to, but simply never gets read by anything before {@link #beginServerTick}
+     * unconditionally zeroes the counter for the new tick, silently erasing it with no record.
+     *
+     * <p>Fixed by making the read/reset relationship symmetric instead of "reset blindly
+     * overwrites whatever is there": {@link #currentTickColdBuildNanos} now DRAINS (reads, then
+     * resets to zero) rather than merely peeking, so once {@code Post} reads a tick's total, the
+     * counter is immediately back to a clean zero for anything that happens afterward in that
+     * same (still-current) generation -- removing the ambiguity a pure peek had between "this
+     * value was already reported" and "this value accumulated after the last report and is
+     * about to be lost." {@link #beginServerTick} itself now also drains the counter (instead of
+     * blindly setting it to zero) and, if that drain comes back nonzero -- meaning real,
+     * correctly-attributed time from the generation just ending was never read by anything --
+     * folds it into {@link #BOUNDARY_CROSSING_COLD_BUILDS} (the same visible-exclusion tally
+     * round 13 introduced, now covering this case too) rather than discarding it unrecorded. The
+     * two mechanisms together mean no real cold-build time can vanish between (a) whatever reads
+     * {@link #currentTickColdBuildNanos}, (b) an earlier-dispatched sibling {@code Pre} listener
+     * (or any other main-thread code) adding more time afterward, and (c) this class's own next
+     * {@link #beginServerTick} reset -- every nanosecond this class ever adds to the counter is
+     * either eventually read by a real caller or counted as an excluded boundary crossing, never
+     * silently dropped.
      */
     private static final AtomicLong COLD_BUILD_NANOS_THIS_TICK = new AtomicLong();
 
@@ -245,28 +277,47 @@ public final class SlantedRampShapes {
      * Called once per server tick from {@code ServerTickEvent.Pre} (see this field group's own
      * doc on {@link #COLD_BUILD_NANOS_THIS_TICK} for why this specific event, and why resetting
      * HERE rather than at tick-end is what makes the measurement a real tick-scoped window).
+     *
+     * <p>MINECRAFT-626 round 14: DRAINS (not blindly zeroes) {@link #COLD_BUILD_NANOS_THIS_TICK}
+     * before starting the new tick's window -- see that field's own doc. Whatever the drain comes
+     * back with is real, correctly-attributed cold-build TIME from the generation just ending
+     * that nothing ever read; it is folded into {@link #BOUNDARY_CROSSING_COLD_BUILDS} for the
+     * NEW tick (the next thing that will actually get read) rather than discarded. {@link
+     * #BOUNDARY_CROSSING_COLD_BUILDS} itself is plainly reset here, not drained-and-refolded the
+     * same way: it is already just a diagnostic COUNT, not measured time, and folding an unread
+     * count into itself indefinitely would make a single missed read self-perpetuate forever
+     * (every later reset would find its own just-created leftover and recreate it again) --
+     * exactly the kind of misleading, unbounded noise this diagnostic is meant to avoid, not
+     * produce. Losing a stale diagnostic COUNT if something unusual prevents it from ever being
+     * read is an acceptable trade this class does not need to protect against the same way it
+     * protects real measured nanoseconds.
      */
     public static void beginServerTick() {
         currentTickThread = Thread.currentThread();
-        COLD_BUILD_NANOS_THIS_TICK.set(0L);
+        long unreadNanos = COLD_BUILD_NANOS_THIS_TICK.getAndSet(0L);
         BOUNDARY_CROSSING_COLD_BUILDS.set(0L);
         CURRENT_TICK_GENERATION.incrementAndGet();
+        if (unreadNanos > 0) {
+            BOUNDARY_CROSSING_COLD_BUILDS.incrementAndGet();
+        }
     }
 
     /**
-     * Peeks (never resets -- see {@link #beginServerTick}) the cold-build time attributed to the
+     * DRAINS (reads, then resets to zero -- round 14; see {@link #COLD_BUILD_NANOS_THIS_TICK}'s
+     * own doc for why a pure peek left a silent-drop gap) the cold-build time attributed to the
      * CURRENT tick's server-main-thread work so far. Package-private is NOT enough here -- {@code
      * LayeredSlopesMod} (a different package) is the one real caller, once per tick -- so this is
      * public, but intentionally undocumented as part of this class's stable API: it exists for
-     * that tick-end diagnostic alone, not as something a consumer mod should read.
+     * that tick-end diagnostic alone, not as something a consumer mod should read (calling it
+     * more than once per tick would make the second call see zero, by design -- it drains).
      */
     public static long currentTickColdBuildNanos() {
-        return COLD_BUILD_NANOS_THIS_TICK.get();
+        return COLD_BUILD_NANOS_THIS_TICK.getAndSet(0L);
     }
 
-    /** Peeks the count of boundary-crossing cold builds discarded this tick -- see {@link #COLD_BUILD_NANOS_THIS_TICK}'s own doc. */
+    /** DRAINS (round 14) the count of boundary-crossing cold builds excluded this tick -- see {@link #COLD_BUILD_NANOS_THIS_TICK}'s own doc. */
     public static long currentTickBoundaryCrossingCount() {
-        return BOUNDARY_CROSSING_COLD_BUILDS.get();
+        return BOUNDARY_CROSSING_COLD_BUILDS.getAndSet(0L);
     }
 
     /**

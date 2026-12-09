@@ -29,6 +29,10 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * #nonStraddlingColdBuildsStillAttributeNormally} cover the fix -- see {@link
  * SlantedRampShapes#attributeColdBuildTime}'s own doc for why these construct the straddled
  * end-state directly rather than racing real threads.
+ *
+ * <p>Round 14 (self-review on PR #14 @ 7b4f257): the mirror gap -- real, correctly-attributed
+ * cold-build time that nothing ever reads before the next reset was still silently erased. {@link
+ * #unreadColdBuildTimeFromBeforeThisTicksResetIsExcludedNotSilentlyErased} covers the fix.
  */
 class SlantedRampShapesColdBuildCounterTest {
 
@@ -160,5 +164,38 @@ class SlantedRampShapesColdBuildCounterTest {
                         + " to the current tick's total, same as before the round-13 refactor");
         assertEquals(0L, SlantedRampShapes.currentTickBoundaryCrossingCount(),
                 "a non-straddling build must not be counted as a boundary crossing");
+    }
+
+    /**
+     * MINECRAFT-626 round 14 (self-review on PR #14 @ 7b4f257): the mirror image of round 13's
+     * gap. Simulates another mod's {@code Pre} listener running BEFORE this class's own {@link
+     * SlantedRampShapes#beginServerTick} in the SAME {@code Pre} dispatch (the exact
+     * listener-ordering mechanism {@code SlantedRampShapes#COLD_BUILD_NANOS_THIS_TICK}'s own doc
+     * identifies) -- that sibling listener's cold build completes ENTIRELY within the prior
+     * generation (its own start/finish generations match, so round 13's own check does NOT flag
+     * it), and is correctly added to the counter for that prior generation. The gap this round
+     * fixes: if nothing ever read that counter before THIS class's own {@code beginServerTick}
+     * then runs for the new tick, the old fix would have silently zeroed it away with no record.
+     */
+    @Test
+    void unreadColdBuildTimeFromBeforeThisTicksResetIsExcludedNotSilentlyErased() {
+        SlantedRampShapes.beginServerTick(); // tick N begins; nothing has read its total yet
+
+        // Simulates a SIBLING Pre listener's own cold build landing in tick N's bucket, entirely
+        // within generation N (both its start and finish generation match -- not a round-13
+        // straddle), via the exact real production method a genuine cold build would call.
+        long siblingGeneration = SlantedRampShapes.currentGeneration();
+        SlantedRampShapes.attributeColdBuildTime(77_000_000L, Thread.currentThread(), siblingGeneration);
+
+        // Nothing (no Post, no anything) reads currentTickColdBuildNanos() for tick N before the
+        // NEXT Pre fires -- the exact gap the self-review found.
+        SlantedRampShapes.beginServerTick(); // tick N+1 begins
+
+        assertEquals(0L, SlantedRampShapes.currentTickColdBuildNanos(),
+                "tick N+1 starts clean regardless of what happened in tick N");
+        assertEquals(1L, SlantedRampShapes.currentTickBoundaryCrossingCount(),
+                "tick N's real, correctly-attributed 77ms that nothing ever read must be visibly"
+                        + " counted as excluded when it is erased by the next reset -- NOT silently"
+                        + " discarded with no trace, which is exactly what the pre-round-14 code did");
     }
 }
