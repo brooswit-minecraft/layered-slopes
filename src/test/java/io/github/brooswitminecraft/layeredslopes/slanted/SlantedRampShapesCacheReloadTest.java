@@ -21,13 +21,22 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  *
  * <p>The fix ({@link SlantedRampShapes#build}'s own doc) folds the configured grid into the cache
  * key, read exactly once per call so the key and the actual built shape can never disagree. This
- * test exercises the REAL cache ({@link SlantedRampShapes#build}, not a reimplementation) and the
- * REAL field {@link SlantedSlopesConfig#onLoad}/{@link SlantedSlopesConfig#onReload} are the only
- * production writers of -- {@code cachedCollisionGridSize} is driven directly here, package-
- * private for exactly this reason (see its own doc), because a real {@code ModConfigEvent}/
- * {@code ModConfig} cannot be constructed from a plain unit test (the same wall round 9/10 already
- * hit, reconfirmed in round 18: {@code ModConfigSpec#acceptConfig} takes a sealed interface only
- * FML's own internal implementation can supply).
+ * test exercises the REAL cache ({@link SlantedRampShapes#build}, not a reimplementation) against
+ * the real field {@link SlantedSlopesConfig#onLoad}/{@link SlantedSlopesConfig#onReload} are the
+ * only production writers of -- {@code cachedCollisionGridSize} is set directly here, package-
+ * private for exactly this reason (see its own doc).
+ *
+ * <p><b>Scope (round 18, John's re-review @ e8e796b):</b> this proves rebuilding the same geometry
+ * after the PUBLISHED config FIELD changes value, in-process, picks up the new resolution rather
+ * than a stale cached shape -- the actual cache-correctness bug that was found. It does NOT
+ * exercise, and must not be cited as covering, NeoForge's real {@code ConfigEvent}/{@code
+ * ModConfigEvent} delivery, {@code ConfigSync}'s network transmission, or whether an already-
+ * connected client actually receives and reflects a server-side reload live. Those remain
+ * untested here: a real {@code ModConfigEvent}/{@code ModConfig} cannot be constructed from a
+ * plain unit test (the same wall round 9/10 already hit, reconfirmed in round 18 --
+ * {@code ModConfigSpec#acceptConfig} takes a sealed interface only FML's own internal
+ * implementation can supply), so this test drives the one field a real reload would actually
+ * change, directly, rather than the delivery mechanism that would normally change it.
  */
 class SlantedRampShapesCacheReloadTest {
 
