@@ -99,7 +99,7 @@ public final class SlantedLayeredBlockEntityRenderer implements BlockEntityRende
             float x = cornerX(corner);
             float z = cornerZ(corner);
             float y = cornerY(corner, corners);
-            vertex(buffer, pose, sprite, x, y, z, x * 16.0f, z * 16.0f, 0f, 1f, 0f, packedLight, packedOverlay);
+            vertex(buffer, pose, sprite, x, y, z, x, z, 0f, 1f, 0f, packedLight, packedOverlay);
         }
     }
 
@@ -130,21 +130,30 @@ public final class SlantedLayeredBlockEntityRenderer implements BlockEntityRende
         float nx = direction.getStepX();
         float nz = direction.getStepZ();
 
-        vertex(buffer, pose, sprite, leftX, 0f, leftZ, 0f, 16f, nx, 0f, nz, packedLight, packedOverlay);
-        vertex(buffer, pose, sprite, rightX, 0f, rightZ, 16f, 16f, nx, 0f, nz, packedLight, packedOverlay);
-        vertex(buffer, pose, sprite, rightX, rightY, rightZ, 16f, 0f, nx, 0f, nz, packedLight, packedOverlay);
+        vertex(buffer, pose, sprite, leftX, 0f, leftZ, 0f, 1f, nx, 0f, nz, packedLight, packedOverlay);
+        vertex(buffer, pose, sprite, rightX, 0f, rightZ, 1f, 1f, nx, 0f, nz, packedLight, packedOverlay);
+        vertex(buffer, pose, sprite, rightX, rightY, rightZ, 1f, 0f, nx, 0f, nz, packedLight, packedOverlay);
         vertex(buffer, pose, sprite, leftX, leftY, leftZ, 0f, 0f, nx, 0f, nz, packedLight, packedOverlay);
     }
 
-    /** Emits one vertex, applying {@code pose}'s transform to both the position and the normal. */
+    /**
+     * Emits one vertex, applying {@code pose}'s transform to both the position and the normal.
+     *
+     * <p>{@code u}/{@code v} MUST be a 0..1 fraction of the sprite, not a 0..16 texel coordinate:
+     * {@link TextureAtlasSprite#getU(float)}/{@code #getV(float)} compute {@code u0 + (u1-u0)*u}
+     * with no /16 scaling in this pinned 1.21.1 runtime (confirmed by disassembling the shipped
+     * class -- John's visual-acceptance finding on MINECRAFT-621 PR #5, "repeating multicolored
+     * texture-atlas collage" instead of dirt, was this call site passing a 0..16 texel value,
+     * which overshot the sprite's own [u0,u1] bounds by 16x into neighboring atlas regions).
+     */
     private static void vertex(VertexConsumer buffer, PoseStack.Pose pose, TextureAtlasSprite sprite,
-            float x, float y, float z, float u16, float v16, float nx, float ny, float nz,
+            float x, float y, float z, float u, float v, float nx, float ny, float nz,
             int packedLight, int packedOverlay) {
         Vector3f position = pose.pose().transformPosition(new Vector3f(x, y, z));
         Vector3f normal = pose.normal().transform(new Vector3f(nx, ny, nz));
         buffer.addVertex(position.x(), position.y(), position.z())
                 .setColor(255, 255, 255, 255)
-                .setUv(sprite.getU(u16), sprite.getV(v16))
+                .setUv(sprite.getU(u), sprite.getV(v))
                 .setOverlay(packedOverlay)
                 .setLight(packedLight)
                 .setNormal(normal.x(), normal.y(), normal.z());
