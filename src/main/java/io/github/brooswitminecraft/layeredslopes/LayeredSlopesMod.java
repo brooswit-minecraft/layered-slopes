@@ -170,27 +170,37 @@ public class LayeredSlopesMod {
         modEventBus.addListener(SlantedSlopesConfig::onReload);
         modEventBus.addListener(SlantedSlopesConfig::onUnload);
         // MINECRAFT-626 round 11 (John: "targeted client-tick instrumentation that separates
-        // movement clipping from packet/tick batching"): on the GAME bus (NeoForge.EVENT_BUS),
-        // not the mod bus -- ServerTickEvent is fired there, once per server tick, regardless of
-        // which mod is listening. See SlantedRampShapes#drainColdBuildNanosThisTick's own doc.
+        // movement clipping from packet/tick batching"), round 12 (self-review: the measurement
+        // must be attributable to one real server tick, not an ambient cross-thread/cross-tick
+        // sum): on the GAME bus (NeoForge.EVENT_BUS), not the mod bus -- ServerTickEvent is fired
+        // there. Pre establishes this tick's own window (see SlantedRampShapes#beginServerTick's
+        // own doc for why resetting THERE, not at Post, is what makes this a real tick-scoped
+        // measurement); Post reads it.
+        NeoForge.EVENT_BUS.addListener(this::beginServerTick);
         NeoForge.EVENT_BUS.addListener(this::logSlowColdBuildTicks);
         LOGGER.info("Layered Slopes loaded");
     }
 
+    private void beginServerTick(ServerTickEvent.Pre event) {
+        SlantedRampShapes.beginServerTick();
+    }
+
     /**
-     * See {@link SlantedRampShapes#drainColdBuildNanosThisTick}'s own doc. Logged only when the
-     * drained total is large enough to plausibly explain a tick running over its ~50ms budget --
-     * a nonzero-but-small total (a couple of cache misses, normal even on unmodified terrain) is
-     * not itself noteworthy and would just add log noise every tick near any slanted block.
+     * See {@link SlantedRampShapes#beginServerTick}/{@link SlantedRampShapes#currentTickColdBuildNanos}'s
+     * own doc. Logged only when the total is large enough to plausibly explain a tick running
+     * over its ~50ms budget -- a nonzero-but-small total (a couple of cache misses, normal even
+     * on unmodified terrain) is not itself noteworthy and would just add log noise every tick
+     * near any slanted block.
      */
     private static final long SLOW_TICK_LOG_THRESHOLD_NANOS = 20_000_000L; // 20ms
 
     private void logSlowColdBuildTicks(ServerTickEvent.Post event) {
-        long coldBuildNanos = SlantedRampShapes.drainColdBuildNanosThisTick();
+        long coldBuildNanos = SlantedRampShapes.currentTickColdBuildNanos();
         if (coldBuildNanos >= SLOW_TICK_LOG_THRESHOLD_NANOS) {
-            LOGGER.warn("Layered Slopes: {} ms of this server tick went into cold (cache-miss) "
-                    + "slanted collision-shape builds -- if this tick also ran over its ~50ms "
-                    + "budget, that's a real candidate cause, not packet/network batching",
+            LOGGER.warn("Layered Slopes: {} ms of THIS server tick (main-thread-attributed) went "
+                    + "into cold (cache-miss) slanted collision-shape builds -- if this tick also "
+                    + "ran over its ~50ms budget, that's a real candidate cause, not "
+                    + "packet/network batching",
                     coldBuildNanos / 1_000_000.0);
         }
     }

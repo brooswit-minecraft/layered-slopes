@@ -8,50 +8,102 @@ import org.junit.jupiter.api.Test;
 import io.github.brooswitminecraft.layeredslopes.Anchor;
 
 /**
- * MINECRAFT-626 round 11: the actual mechanism behind {@code
- * SlantedRampShapes#drainColdBuildNanosThisTick} -- the per-tick diagnostic {@code
- * LayeredSlopesMod} reads once per server tick (see both classes' own doc) -- without needing a
- * real server tick or a boot: calling the real, public {@link SlantedRampShapes#build} directly
- * and reading the real counter it feeds.
+ * MINECRAFT-626 round 11/12: the actual mechanism behind {@link SlantedRampShapes#beginServerTick}/
+ * {@link SlantedRampShapes#currentTickColdBuildNanos} -- the per-tick diagnostic {@code
+ * LayeredSlopesMod} drives once per real server tick (see both classes' own doc) -- without
+ * needing a real server tick or a boot: calling the real, public {@link SlantedRampShapes#build}
+ * directly (on this test's own thread and, separately, on a genuinely different thread) and
+ * reading the real counter it feeds.
+ *
+ * <p>Round 12 (self-review on PR #14 @ 482b9e8): the first version of this counter was a single
+ * process-wide total, written by whatever thread happened to build a shape and read/reset at
+ * tick-end -- not actually attributable to one server tick. {@link
+ * #coldBuildsFromAnotherThreadAreNotAttributedToThisTick} and {@link
+ * #beginServerTickResetsTheWindowRegardlessOfThePriorTicksTotal} are the two NEW tests directly
+ * covering what round 12 fixed: thread attribution, and a provable per-tick window boundary.
  */
 class SlantedRampShapesColdBuildCounterTest {
 
     @Test
-    void coldMissesAccumulateAndDrainResetsToZero() {
-        // Drain first so an earlier test class's leftover accumulation (this counter is a
-        // shared static, and Gradle's `test` task normally runs one JVM for the whole suite)
-        // doesn't leak into this assertion.
-        SlantedRampShapes.drainColdBuildNanosThisTick();
+    void coldMissesOnTheRecordedThreadAccumulateIntoTheCurrentTick() {
+        SlantedRampShapes.beginServerTick(); // records THIS (the test) thread, resets to 0
 
-        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(2, 9, 5, 14);
-        SlantedRampShapes.build(Anchor.FLOOR, corners, 7);
-        long afterOneColdCall = SlantedRampShapes.drainColdBuildNanosThisTick();
+        // Non-integer corner values: every other test in this suite uses plain integers (0-16),
+        // so this is guaranteed to be a genuine cache miss regardless of execution order, not an
+        // accidental hit against some other test's tuple in the shared static CACHE.
+        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(2.1001, 9.1002, 5.1003, 14.1004);
+        SlantedRampShapes.build(Anchor.FLOOR, corners, 7.1005); // cold miss, on the recorded thread
+        long afterOneColdCall = SlantedRampShapes.currentTickColdBuildNanos();
 
         assertTrue(afterOneColdCall > 0,
-                "a genuine cache miss must record a nonzero amount of cold-build time");
-
-        long afterDraining = SlantedRampShapes.drainColdBuildNanosThisTick();
-        assertEquals(0L, afterDraining,
-                "draining must reset the counter to zero, not just read it");
+                "a genuine cache miss on the thread beginServerTick recorded must accumulate a"
+                        + " nonzero amount of cold-build time into the current tick's window");
     }
 
     @Test
     void cacheHitsDoNotAccumulateColdBuildTime() {
-        SlantedRampShapes.drainColdBuildNanosThisTick();
+        SlantedRampShapes.beginServerTick();
 
-        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(3, 11, 6, 15);
-        SlantedRampShapes.build(Anchor.FLOOR, corners, 8); // cold -- populates the cache
-        SlantedRampShapes.drainColdBuildNanosThisTick(); // discard that one cold miss's time
+        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(3.2001, 11.2002, 6.2003, 15.2004);
+        SlantedRampShapes.build(Anchor.FLOOR, corners, 8.2005); // cold -- populates the cache
+        SlantedRampShapes.beginServerTick(); // start a fresh window, discarding that one miss
 
         for (int i = 0; i < 20; i++) {
-            SlantedRampShapes.build(Anchor.FLOOR, corners, 8); // same tuple every time -- all hits
+            SlantedRampShapes.build(Anchor.FLOOR, corners, 8.2005); // same tuple every time -- all hits
         }
-        long afterTwentyRepeats = SlantedRampShapes.drainColdBuildNanosThisTick();
+        long afterTwentyRepeats = SlantedRampShapes.currentTickColdBuildNanos();
 
         assertEquals(0L, afterTwentyRepeats,
                 "repeated cache HITS for the exact same tuple must not add to the cold-build"
                         + " counter -- this diagnostic is specifically about COLD (cache-miss) cost,"
                         + " which is what actually scales with how much unvisited terrain an entity"
                         + " is touching, not raw call volume");
+    }
+
+    /**
+     * The round-12 thread-attribution fix, directly exercised: a cold build that happens on a
+     * DIFFERENT real thread than the one {@link SlantedRampShapes#beginServerTick} most recently
+     * recorded (simulating a lighting/chunk-render worker, or any other non-main-thread caller)
+     * must NOT be counted toward the current tick's window -- exactly the flaw the self-review
+     * found in round 11's first version, where any thread's cold-build time landed in the same
+     * ambient total.
+     */
+    @Test
+    void coldBuildsFromAnotherThreadAreNotAttributedToThisTick() throws InterruptedException {
+        SlantedRampShapes.beginServerTick(); // records THIS thread as "the tick thread"
+
+        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(1.3001, 10.3002, 4.3003, 13.3004);
+        Thread otherThread = new Thread(() ->
+                SlantedRampShapes.build(Anchor.FLOOR, corners, 6.3005)); // a genuine cold miss, off-thread
+        otherThread.start();
+        otherThread.join();
+
+        long afterOffThreadColdBuild = SlantedRampShapes.currentTickColdBuildNanos();
+
+        assertEquals(0L, afterOffThreadColdBuild,
+                "a cold build on a thread OTHER than the one beginServerTick recorded must not be"
+                        + " attributed to the current tick -- this is the exact round-11 flaw round"
+                        + " 12 fixed (a process-wide counter written by any thread, read at tick-end)");
+    }
+
+    /**
+     * The round-12 tick-window-scoping fix: {@link SlantedRampShapes#beginServerTick} must reset
+     * the window to zero regardless of how large the PRIOR tick's accumulated total was --
+     * proving the measurement is a real per-tick boundary, not a running total that merely gets
+     * occasionally read.
+     */
+    @Test
+    void beginServerTickResetsTheWindowRegardlessOfThePriorTicksTotal() {
+        SlantedRampShapes.beginServerTick();
+        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(0.4001, 16.0, 8.4002, 12.4003);
+        SlantedRampShapes.build(Anchor.FLOOR, corners, 3.4004); // cold -- a real, nonzero prior total
+        assertTrue(SlantedRampShapes.currentTickColdBuildNanos() > 0,
+                "sanity check: the prior tick's window must be genuinely nonzero, or the reset"
+                        + " below doesn't prove anything");
+
+        SlantedRampShapes.beginServerTick(); // the next tick's boundary
+        assertEquals(0L, SlantedRampShapes.currentTickColdBuildNanos(),
+                "beginServerTick must reset the window to zero for the new tick, regardless of"
+                        + " how much cold-build time the PREVIOUS tick accumulated");
     }
 }

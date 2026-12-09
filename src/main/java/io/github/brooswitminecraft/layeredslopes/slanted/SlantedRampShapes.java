@@ -132,7 +132,7 @@ public final class SlantedRampShapes {
      * near vanilla's 0.6-block auto-step threshold, for every corner configuration tried); this
      * counter is the other half -- a direct, live measurement of how much real CPU time this
      * class's own COLD (cache-miss) builds consume within the CURRENT server tick, which {@link
-     * LayeredSlopesMod} drains and logs once per tick if it's large enough to plausibly explain a
+     * LayeredSlopesMod} reads and logs once per tick if it's large enough to plausibly explain a
      * tick running over budget. {@link #build}'s own round-4 cache means this is near-zero for
      * terrain already visited (repeat hits are cheap); it only grows when a tick's work touches
      * BLOCKS whose corner configuration has never been resolved before -- exactly what a moving
@@ -142,18 +142,70 @@ public final class SlantedRampShapes {
      * unchanged since round 7) -- a handful of such calls within one 50ms tick budget is already
      * enough to blow it. This makes that multiplication VISIBLE on a live server, in real time,
      * rather than left as an inference from a static per-call benchmark.
+     *
+     * <p>MINECRAFT-626 round 12 (self-review on PR #14 @ 482b9e8): the first version of this
+     * counter was a single process-wide {@code AtomicLong}, written by WHATEVER thread happened
+     * to be building a shape (the main server thread, a lighting worker, a chunk-render worker
+     * off a client's own thread, ...) and then read/reset at server tick-end -- so a reported
+     * value was not actually attributable to "864.8ms spent inside ONE server tick" at all; it
+     * could have summed work from several threads and/or ticks that merely happened to be drained
+     * together. Two separate fixes, both required (scoping alone without thread-attribution would
+     * still double-count a concurrent non-server-tick builder; thread-attribution alone without a
+     * provable tick window would still blur multiple ticks together):
+     * <ol>
+     *   <li><b>Thread attribution:</b> {@link #beginServerTick} records {@code
+     *       Thread.currentThread()} as {@link #currentTickThread} -- called from {@code
+     *       ServerTickEvent.Pre}, which only ever fires on the real server main thread (NeoForge's
+     *       own contract for that event, the same thread {@code
+     *       ServerChunkCache#getChunkNow}'s existing {@code Thread.currentThread() !=
+     *       this.mainThread} check in {@link CornerHeights}'s class doc relies on elsewhere in
+     *       this ticket). {@link #build}'s cold-miss path only adds to the counter when {@code
+     *       Thread.currentThread() == currentTickThread} at the MOMENT the build finishes -- a
+     *       lighting/chunk-render/any other worker thread's cold builds are excluded entirely,
+     *       not merged in.</li>
+     *   <li><b>Tick-window scoping:</b> the counter resets to zero INSIDE {@link #beginServerTick}
+     *       itself, i.e. at the real {@code ServerTickEvent.Pre} boundary that starts the next
+     *       tick -- not at some later, looser point. {@link #currentTickColdBuildNanos} only ever
+     *       PEEKS (never resets), so {@code ServerTickEvent.Post} reading it cannot itself smear
+     *       the window: the window is fully defined by the {@code Pre}-to-{@code Pre} span, and
+     *       {@code Post} is strictly inside it.</li>
+     * </ol>
+     * Together these mean a reported value is provably "server-main-thread work that happened
+     * between this tick's own {@code Pre} and whenever it's read" -- a real, attributable single-
+     * tick measurement, not an ambient cross-thread/cross-tick sum.
      */
     private static final AtomicLong COLD_BUILD_NANOS_THIS_TICK = new AtomicLong();
 
     /**
-     * Drains (reads, then resets to zero) the accumulated cold-build time for the tick just
-     * finished. Package-private is NOT enough here -- {@link LayeredSlopesMod} (a different
-     * package) is the one real caller, once per tick -- so this is public, but intentionally
-     * undocumented as part of this class's stable API: it exists for {@link LayeredSlopesMod}'s
-     * tick-end diagnostic alone, not as something a consumer mod should read.
+     * The thread {@link #beginServerTick} most recently recorded as the server main thread --
+     * {@code volatile}, not {@code AtomicReference}, since it is written from exactly one place
+     * ({@code ServerTickEvent.Pre}, itself only ever fired on that same main thread, so there is
+     * no actual concurrent-write race to guard against) and read from many; {@code volatile}
+     * alone gives every reader the latest value. {@code null} until the first real server tick
+     * ever starts, which correctly excludes any cold build that happens before that (e.g. during
+     * registration) from ever being attributed to a tick.
      */
-    public static long drainColdBuildNanosThisTick() {
-        return COLD_BUILD_NANOS_THIS_TICK.getAndSet(0L);
+    private static volatile Thread currentTickThread;
+
+    /**
+     * Called once per server tick from {@code ServerTickEvent.Pre} (see this field group's own
+     * doc on {@link #COLD_BUILD_NANOS_THIS_TICK} for why this specific event, and why resetting
+     * HERE rather than at tick-end is what makes the measurement a real tick-scoped window).
+     */
+    public static void beginServerTick() {
+        currentTickThread = Thread.currentThread();
+        COLD_BUILD_NANOS_THIS_TICK.set(0L);
+    }
+
+    /**
+     * Peeks (never resets -- see {@link #beginServerTick}) the cold-build time attributed to the
+     * CURRENT tick's server-main-thread work so far. Package-private is NOT enough here -- {@code
+     * LayeredSlopesMod} (a different package) is the one real caller, once per tick -- so this is
+     * public, but intentionally undocumented as part of this class's stable API: it exists for
+     * that tick-end diagnostic alone, not as something a consumer mod should read.
+     */
+    public static long currentTickColdBuildNanos() {
+        return COLD_BUILD_NANOS_THIS_TICK.get();
     }
 
     /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
@@ -163,7 +215,10 @@ public final class SlantedRampShapes {
             return CACHE.get(key, () -> {
                 long start = System.nanoTime();
                 VoxelShape shape = buildUncached(anchor, corners, ownHeight);
-                COLD_BUILD_NANOS_THIS_TICK.addAndGet(System.nanoTime() - start);
+                long elapsedNanos = System.nanoTime() - start;
+                if (Thread.currentThread() == currentTickThread) {
+                    COLD_BUILD_NANOS_THIS_TICK.addAndGet(elapsedNanos);
+                }
                 return shape;
             });
         } catch (ExecutionException e) {
