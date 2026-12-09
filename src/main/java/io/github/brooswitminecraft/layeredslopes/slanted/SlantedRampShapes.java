@@ -179,8 +179,56 @@ public final class SlantedRampShapes {
      * Together these mean a reported value is provably "server-main-thread work that happened
      * between this tick's own {@code Pre} and whenever it's read" -- a real, attributable single-
      * tick measurement, not an ambient cross-thread/cross-tick sum.
+     *
+     * <p>MINECRAFT-626 round 13 (self-review on PR #14 @ 29e5f7f): even with thread attribution
+     * and a real {@code Pre}-scoped reset, a build whose {@code start}/finish straddles a
+     * {@link #beginServerTick} reset would get charged WHOLLY to whichever tick happened to be
+     * current when it finished, not the one most of its time was actually spent in. Investigated
+     * whether this can happen through genuine mid-call preemption first, rather than assuming it
+     * and patching blindly: {@link #build}'s cold path is a synchronous, single-threaded
+     * computation with no yield point, and {@link #beginServerTick} is only ever invoked from
+     * {@code ServerTickEvent.Pre} on that SAME main thread -- so true reentrant interruption
+     * (the main thread calling into {@code beginServerTick} while it is itself still inside a
+     * {@code build} call further up its OWN call stack) cannot happen; one thread cannot be in
+     * two places in its own call stack at once. The actually reachable mechanism is different
+     * and more mundane: NeoForge dispatches every registered listener for ONE {@code
+     * ServerTickEvent.Pre} firing in sequence on that main thread, and this class's own listener
+     * is not guaranteed to run first -- if some OTHER mod's earlier-dispatched {@code Pre}
+     * handler (or any other main-thread code that happens to run between two {@code Pre}
+     * dispatches) triggers a cold build before THIS class's {@link #beginServerTick} has run for
+     * the new tick, that build still sees the PREVIOUS tick's thread/generation markers, and
+     * would be silently folded into a bucket that no longer corresponds to when it actually ran.
+     * {@link #currentTickGeneration} makes this provable rather than assumed: it increments on
+     * every {@link #beginServerTick} call, and a cold build snapshots it at the START of timing,
+     * then compares the snapshot against the live value again once the build finishes -- if they
+     * differ, this build's own generation changed while it was running (whatever the specific
+     * cause), so its duration is NOT added to {@link #COLD_BUILD_NANOS_THIS_TICK} (which would
+     * misattribute it to a tick it doesn't belong to) but instead counted in {@link
+     * #BOUNDARY_CROSSING_COLD_BUILDS} -- visibly flagged as "a cold build happened across a tick
+     * boundary and isn't cleanly attributable," per this ticket's standing rule to never silently
+     * assign work to the wrong bucket. A boundary-crossing build is rare and, when it happens, by
+     * construction mostly ran during the tick it STARTED in -- discarding it from the per-tick
+     * total is the conservative direction (it can only make a reported tick total an
+     * UNDERCOUNT, never an overcount that overstates this round's own diagnosis).
      */
     private static final AtomicLong COLD_BUILD_NANOS_THIS_TICK = new AtomicLong();
+
+    /**
+     * Incremented by every {@link #beginServerTick} call; see this field group's {@link
+     * #COLD_BUILD_NANOS_THIS_TICK} doc for what this is actually for (detecting whether a cold
+     * build's own start and finish fall in the same tick-window, not just the counter it feeds).
+     */
+    private static final AtomicLong CURRENT_TICK_GENERATION = new AtomicLong();
+
+    /**
+     * Count of cold builds whose start and finish straddled a {@link #beginServerTick} reset --
+     * see {@link #COLD_BUILD_NANOS_THIS_TICK}'s own doc. Peeked and reset by {@link
+     * #currentTickBoundaryCrossingCount} the same way the time counter is; a nonzero value most
+     * ticks is not itself alarming (see that doc for why discarding is the safe direction), but a
+     * persistently nonzero value would mean this diagnostic's own per-tick totals are regularly
+     * undercounting and should not be read as a tight upper bound.
+     */
+    private static final AtomicLong BOUNDARY_CROSSING_COLD_BUILDS = new AtomicLong();
 
     /**
      * The thread {@link #beginServerTick} most recently recorded as the server main thread --
@@ -201,6 +249,8 @@ public final class SlantedRampShapes {
     public static void beginServerTick() {
         currentTickThread = Thread.currentThread();
         COLD_BUILD_NANOS_THIS_TICK.set(0L);
+        BOUNDARY_CROSSING_COLD_BUILDS.set(0L);
+        CURRENT_TICK_GENERATION.incrementAndGet();
     }
 
     /**
@@ -214,17 +264,50 @@ public final class SlantedRampShapes {
         return COLD_BUILD_NANOS_THIS_TICK.get();
     }
 
+    /** Peeks the count of boundary-crossing cold builds discarded this tick -- see {@link #COLD_BUILD_NANOS_THIS_TICK}'s own doc. */
+    public static long currentTickBoundaryCrossingCount() {
+        return BOUNDARY_CROSSING_COLD_BUILDS.get();
+    }
+
+    /**
+     * The generation {@link #beginServerTick} most recently set -- package-private so {@code
+     * SlantedRampShapesColdBuildCounterTest} can snapshot it the same way {@link #build}'s own
+     * cold-miss path does, to directly construct a boundary-crossing scenario via {@link
+     * #attributeColdBuildTime} rather than needing a real race between threads (which this
+     * class's own doc already establishes isn't how a boundary crossing actually happens here).
+     */
+    static long currentGeneration() {
+        return CURRENT_TICK_GENERATION.get();
+    }
+
+    /**
+     * The actual attribution decision {@link #build}'s cold-miss path makes, pulled out
+     * (package-private, not inlined in the lambda) so it is directly testable with synthetic
+     * inputs -- same reason round 7's {@code unionBalanced} became package-private: a real
+     * thread/generation RACE is not something a deterministic unit test can reliably reproduce by
+     * timing alone, but the DECISION this method makes given an already-straddled start/end state
+     * is exactly reproducible by just calling it with the inputs that state would have produced.
+     */
+    static void attributeColdBuildTime(long elapsedNanos, Thread buildThread, long startGeneration) {
+        boolean sameThread = buildThread == currentTickThread;
+        boolean sameGeneration = CURRENT_TICK_GENERATION.get() == startGeneration;
+        if (sameThread && sameGeneration) {
+            COLD_BUILD_NANOS_THIS_TICK.addAndGet(elapsedNanos);
+        } else if (sameThread) {
+            BOUNDARY_CROSSING_COLD_BUILDS.incrementAndGet();
+        }
+    }
+
     /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
     public static VoxelShape build(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
         ShapeKey key = new ShapeKey(anchor, corners, ownHeight);
         try {
             return CACHE.get(key, () -> {
+                long startGeneration = CURRENT_TICK_GENERATION.get();
                 long start = System.nanoTime();
                 VoxelShape shape = buildUncached(anchor, corners, ownHeight);
                 long elapsedNanos = System.nanoTime() - start;
-                if (Thread.currentThread() == currentTickThread) {
-                    COLD_BUILD_NANOS_THIS_TICK.addAndGet(elapsedNanos);
-                }
+                attributeColdBuildTime(elapsedNanos, Thread.currentThread(), startGeneration);
                 return shape;
             });
         } catch (ExecutionException e) {

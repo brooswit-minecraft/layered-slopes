@@ -11,6 +11,7 @@ import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -175,8 +176,13 @@ public class LayeredSlopesMod {
         // sum): on the GAME bus (NeoForge.EVENT_BUS), not the mod bus -- ServerTickEvent is fired
         // there. Pre establishes this tick's own window (see SlantedRampShapes#beginServerTick's
         // own doc for why resetting THERE, not at Post, is what makes this a real tick-scoped
-        // measurement); Post reads it.
-        NeoForge.EVENT_BUS.addListener(this::beginServerTick);
+        // measurement); Post reads it. Round 13: HIGHEST priority for Pre specifically, so this
+        // reset runs before any OTHER mod's own Pre-triggered logic could query a cold collision
+        // shape using last tick's stale markers (see SlantedRampShapes#COLD_BUILD_NANOS_THIS_TICK's
+        // own doc on the real, listener-ordering mechanism investigated for this) -- narrows that
+        // window, though SlantedRampShapes#CURRENT_TICK_GENERATION is what actually makes any
+        // remaining case provably excluded rather than silently wrong.
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, this::beginServerTick);
         NeoForge.EVENT_BUS.addListener(this::logSlowColdBuildTicks);
         LOGGER.info("Layered Slopes loaded");
     }
@@ -202,6 +208,18 @@ public class LayeredSlopesMod {
                     + "ran over its ~50ms budget, that's a real candidate cause, not "
                     + "packet/network batching",
                     coldBuildNanos / 1_000_000.0);
+        }
+        // MINECRAFT-626 round 13 (self-review: a cold build whose start/finish straddled a tick
+        // reset must not be silently folded into the wrong tick's total -- see
+        // SlantedRampShapes#COLD_BUILD_NANOS_THIS_TICK's own doc). Logged so a persistently
+        // nonzero count is visible -- that would mean this tick's own coldBuildNanos total above
+        // is an undercount, not a tight bound.
+        long boundaryCrossingCount = SlantedRampShapes.currentTickBoundaryCrossingCount();
+        if (boundaryCrossingCount > 0) {
+            LOGGER.warn("Layered Slopes: {} cold slanted collision-shape build(s) straddled a "
+                    + "server-tick boundary this tick and were excluded from the cold-build-time "
+                    + "total above -- that total may be an undercount this tick",
+                    boundaryCrossingCount);
         }
     }
 

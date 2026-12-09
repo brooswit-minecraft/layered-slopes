@@ -21,6 +21,14 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * #coldBuildsFromAnotherThreadAreNotAttributedToThisTick} and {@link
  * #beginServerTickResetsTheWindowRegardlessOfThePriorTicksTotal} are the two NEW tests directly
  * covering what round 12 fixed: thread attribution, and a provable per-tick window boundary.
+ *
+ * <p>Round 13 (self-review on PR #14 @ 29e5f7f): even with both of those fixes, a cold build
+ * whose start and finish straddle a {@link SlantedRampShapes#beginServerTick} reset would still
+ * get charged wholly to whichever tick happened to be current when it finished. {@link
+ * #coldBuildsSpanningATickBoundaryAreExcludedNotMisattributed} and {@link
+ * #nonStraddlingColdBuildsStillAttributeNormally} cover the fix -- see {@link
+ * SlantedRampShapes#attributeColdBuildTime}'s own doc for why these construct the straddled
+ * end-state directly rather than racing real threads.
  */
 class SlantedRampShapesColdBuildCounterTest {
 
@@ -105,5 +113,52 @@ class SlantedRampShapesColdBuildCounterTest {
         assertEquals(0L, SlantedRampShapes.currentTickColdBuildNanos(),
                 "beginServerTick must reset the window to zero for the new tick, regardless of"
                         + " how much cold-build time the PREVIOUS tick accumulated");
+    }
+
+    /**
+     * MINECRAFT-626 round 13 (self-review on PR #14 @ 29e5f7f): a cold build whose start and
+     * finish straddle a {@link SlantedRampShapes#beginServerTick} reset must not be silently
+     * charged wholly to whichever tick happened to be current when it finished. Investigated
+     * (see {@code SlantedRampShapes#COLD_BUILD_NANOS_THIS_TICK}'s own doc) whether this can
+     * happen via genuine same-thread reentrancy -- it cannot, since {@code build}'s cold path has
+     * no yield point and {@code beginServerTick} is only ever invoked by the thread currently
+     * running the server's own tick loop -- so this test constructs the ALREADY-STRADDLED
+     * end-state directly (the same thread, but the tick generation has moved on since this
+     * build's own start) via {@link SlantedRampShapes#attributeColdBuildTime} -- the exact
+     * decision method {@link SlantedRampShapes#build}'s cold-miss path calls -- rather than
+     * attempting to reproduce the race through real timing, which (per that investigation) isn't
+     * actually how this scenario arises in the first place.
+     */
+    @Test
+    void coldBuildsSpanningATickBoundaryAreExcludedNotMisattributed() {
+        SlantedRampShapes.beginServerTick(); // tick N: records this thread, generation G
+        long startGeneration = SlantedRampShapes.currentGeneration(); // snapshot G, as build() would
+
+        SlantedRampShapes.beginServerTick(); // tick N+1 begins BEFORE this "build" is attributed --
+        // the exact straddle: this build's own start-generation (G) is now stale.
+
+        SlantedRampShapes.attributeColdBuildTime(123_456_789L, Thread.currentThread(), startGeneration);
+
+        assertEquals(0L, SlantedRampShapes.currentTickColdBuildNanos(),
+                "a boundary-crossing build's time must NOT be added to the new tick's total --"
+                        + " that would misattribute it to a tick it doesn't cleanly belong to");
+        assertEquals(1L, SlantedRampShapes.currentTickBoundaryCrossingCount(),
+                "a boundary-crossing build must be visibly counted as excluded, not silently"
+                        + " dropped with no trace and not silently folded into the wrong tick");
+    }
+
+    /** The ordinary (non-straddling) case must still work after the round-13 refactor: same thread, same generation, counts normally. */
+    @Test
+    void nonStraddlingColdBuildsStillAttributeNormally() {
+        SlantedRampShapes.beginServerTick();
+        long startGeneration = SlantedRampShapes.currentGeneration();
+
+        SlantedRampShapes.attributeColdBuildTime(50_000_000L, Thread.currentThread(), startGeneration);
+
+        assertEquals(50_000_000L, SlantedRampShapes.currentTickColdBuildNanos(),
+                "a build that starts and finishes within the SAME generation must still be added"
+                        + " to the current tick's total, same as before the round-13 refactor");
+        assertEquals(0L, SlantedRampShapes.currentTickBoundaryCrossingCount(),
+                "a non-straddling build must not be counted as a boundary crossing");
     }
 }
