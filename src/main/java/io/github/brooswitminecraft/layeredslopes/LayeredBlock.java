@@ -117,22 +117,37 @@ public class LayeredBlock extends Block {
         return SHAPES[state.getValue(ANCHOR).ordinal()][state.getValue(LAYERS)];
     }
 
+    /**
+     * MINECRAFT-626 round 4 (John, post-release v0.5.3/v0.5.4 Zippy previews): {@code getShape}
+     * is NOT the shape an entity actually, physically collides with -- it's used for light
+     * occlusion (via {@link #useShapeForLightOcclusion}, exercised heavily during world
+     * generation/chunk smoothing, well before any player joins) and client-only cosmetic uses
+     * (the thin block-outline box the player sees when aiming at a block, a debug overlay, and
+     * the mob-shadow blob -- checked against real NeoForge/vanilla call sites before assuming
+     * this split was safe: {@code LevelRenderer#renderHitOutline}, {@code SolidFaceRenderer}, and
+     * {@code EntityRenderDispatcher}'s shadow renderer, none of which need or visually benefit
+     * from fan-level accuracy). Paying {@link SlantedRampShapes#build}'s grid-approximation cost
+     * here, on every one of those calls, was the ACTUAL hot path John's JVM samples pinned the
+     * spawn-prep stall to -- not real collision checks, which are comparatively rare. This now
+     * uses {@link SlantedRampShapes#lightOcclusionShape}, an O(1) single bounding box, instead.
+     */
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        return slantedOrFlatShape(state, level, pos);
-    }
-
-    @Override
-    protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        return slantedOrFlatShape(state, level, pos);
+        if (!SlantedSlopesConfig.isEnabled()) {
+            return shapeOf(state);
+        }
+        return SlantedRampShapes.lightOcclusionShape(state.getValue(ANCHOR), resolvedCorners(state, level, pos), state.getValue(LAYERS));
     }
 
     /**
-     * {@link #getShape}/{@link #getCollisionShape} share this: the stock flat per-layer-count box
-     * unless MINECRAFT-625's slanted reshaping is enabled, in which case this cell's shape bridges
-     * shared corner heights with its live neighbors (see {@link #resolvedCorners}).
+     * Unlike {@link #getShape}, this IS the shape an entity/player actually, physically collides
+     * with -- the one MINECRAFT-626 round 3's "render and collision must agree" requirement is
+     * actually about -- so this alone pays for {@link SlantedRampShapes#build}'s fan-accurate
+     * grid (itself now bounded per-configuration, see that method's own doc, rather than always
+     * paying the most expensive grid regardless of how steep this specific cell actually is).
      */
-    private VoxelShape slantedOrFlatShape(BlockState state, BlockGetter level, BlockPos pos) {
+    @Override
+    protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         if (!SlantedSlopesConfig.isEnabled()) {
             return shapeOf(state);
         }

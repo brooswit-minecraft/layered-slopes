@@ -237,5 +237,4 @@ public final class LayeredBlockGameTests {
         }
         helper.succeed();
     }
-
 }
