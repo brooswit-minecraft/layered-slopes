@@ -178,7 +178,13 @@ public final class SlantedRampShapes {
      */
     private static final Cache<ShapeKey, VoxelShape> CACHE = CacheBuilder.newBuilder().maximumSize(4096).build();
 
-    private record ShapeKey(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+    /**
+     * MINECRAFT-626 round 18: {@code configuredGrid} is part of this key, not just {@code anchor}/
+     * {@code corners}/{@code ownHeight} -- see {@link #build}'s own doc for why a cache keyed
+     * without it would silently keep serving a shape built under a resolution a later config
+     * reload has already superseded.
+     */
+    private record ShapeKey(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight, int configuredGrid) {
     }
 
     /**
@@ -408,14 +414,36 @@ public final class SlantedRampShapes {
         }
     }
 
-    /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
+    /**
+     * The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted
+     * {@code ownHeight} (the fan's center vertex).
+     *
+     * <p>MINECRAFT-626 round 18 (Wroosbit review on PR #15 @ d9812ba, confirming exactly the
+     * concern John raised when requesting review): {@link #CACHE} was keyed on {@code (anchor,
+     * corners, ownHeight)} alone, with no grid resolution in the key at all -- a cell already
+     * cached under one {@link SlantedSlopesConfig#collisionGridSize} would silently keep
+     * returning that STALE shape after an admin reloaded the config to a different resolution,
+     * since the key never changed to signal the cache the old entry no longer applies. The fix is
+     * to make the resolution part of what identifies a cache entry, same as {@code anchor}/
+     * {@code corners}/{@code ownHeight} already do: read {@link
+     * SlantedSlopesConfig#collisionGridSize} exactly ONCE here (not separately inside {@link
+     * #buildUncached}, which would let the key and the actual built shape disagree if a reload
+     * landed in the gap between two separate reads of that same volatile field) and thread that
+     * one value through both the key and the build itself. A reload that changes the configured
+     * grid now simply looks like a different key -- cells already built under a resolution no
+     * longer current end up re-cached under the new one on their next query, with Guava's own
+     * {@code maximumSize} eviction reclaiming the now-stale entries over time rather than needing
+     * a separate bulk-invalidation pass on every reload (most reloads do not change this value at
+     * all, so most warm entries keep hitting exactly as before).
+     */
     public static VoxelShape build(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
-        ShapeKey key = new ShapeKey(anchor, corners, ownHeight);
+        int configuredGrid = SlantedSlopesConfig.collisionGridSize();
+        ShapeKey key = new ShapeKey(anchor, corners, ownHeight, configuredGrid);
         try {
             return CACHE.get(key, () -> {
                 long startGeneration = CURRENT_TICK_GENERATION.get();
                 long start = System.nanoTime();
-                VoxelShape shape = buildUncached(anchor, corners, ownHeight);
+                VoxelShape shape = buildUncached(anchor, corners, ownHeight, configuredGrid);
                 long elapsedNanos = System.nanoTime() - start;
                 attributeColdBuildTime(elapsedNanos, Thread.currentThread(), startGeneration);
                 return shape;
@@ -463,7 +491,7 @@ public final class SlantedRampShapes {
      */
     static final double FIDELITY_GUARD_SIXTEENTHS = 2.44;
 
-    private static VoxelShape buildUncached(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+    private static VoxelShape buildUncached(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight, int configuredGrid) {
         // MINECRAFT-626 round 16 (John's implementation direction): the grid resolution is now
         // server-admin-configurable ({@link SlantedSlopesConfig#collisionGridSize}, default 3) --
         // see that config's own doc for why, and {@link #buildWithGrid} for the actual box
@@ -485,7 +513,14 @@ public final class SlantedRampShapes {
         // height, which is a coarser approximation than the finer grid was escalated to provide.
         // The hybrid grid approach stands on its own; the merge logic stays in {@link
         // #buildWithGrid} only so tests can still exercise it directly for comparison.
-        int grid = effectiveGrid(corners, ownHeight, SlantedSlopesConfig.collisionGridSize());
+        //
+        // <p>Round 18: {@code configuredGrid} is now a PARAMETER, not read from {@link
+        // SlantedSlopesConfig} in here -- {@link #build} reads it exactly once and threads it
+        // through to both the cache key and this method, so the key a shape is cached under and
+        // the resolution it was actually built at can never disagree, even if a config reload
+        // lands in the gap between what would otherwise be two separate reads of that same
+        // volatile field.
+        int grid = effectiveGrid(corners, ownHeight, configuredGrid);
         return buildWithGrid(anchor, corners, ownHeight, grid, 0.0);
     }
 

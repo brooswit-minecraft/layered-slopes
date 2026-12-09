@@ -115,8 +115,17 @@ public final class SlantedSlopesConfig {
      */
     private static volatile boolean cachedEnabled = false;
 
-    /** The lifecycle-published value {@link #collisionGridSize} actually reads -- see this class's own doc and {@link #cachedEnabled}'s for why. */
-    private static volatile int cachedCollisionGridSize = DEFAULT_COLLISION_GRID_SIZE;
+    /**
+     * The lifecycle-published value {@link #collisionGridSize} actually reads -- see this class's
+     * own doc and {@link #cachedEnabled}'s for why. Package-private, not {@code private}, for the
+     * exact same reason {@link #refreshFromLiveSpec} already is (round 9/10's own precedent): a
+     * real {@code ModConfigEvent}/{@code ModConfig} cannot be constructed from a plain unit test
+     * (confirmed again in round 18 -- {@code ModConfigSpec#acceptConfig} takes a sealed {@code
+     * ILoadedConfig} only FML's own internal implementation can supply), so {@code
+     * SlantedRampShapesCacheReloadTest} drives this field directly to exercise what a real reload
+     * would actually change, rather than reimplementing the lifecycle update logic.
+     */
+    static volatile int cachedCollisionGridSize = DEFAULT_COLLISION_GRID_SIZE;
 
     private SlantedSlopesConfig() {}
 
