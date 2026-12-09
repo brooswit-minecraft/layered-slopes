@@ -127,21 +127,27 @@ public final class SlantedRampShapes {
      * plus the whole capture running ~3x slower in wall time than its own tick count, position
      * updates arriving batched): asked for "targeted client-tick instrumentation that separates
      * movement clipping from packet/tick batching" as an alternative to a fix, if the two effects
-     * can't be cleanly separated by pure analysis alone. {@link CollisionStepHeightTest} already
-     * rules out movement-clipping (the box decomposition's own adjacent-step heights are nowhere
-     * near vanilla's 0.6-block auto-step threshold, for every corner configuration tried); this
-     * counter is the other half -- a direct, live measurement of how much real CPU time this
-     * class's own COLD (cache-miss) builds consume within the CURRENT server tick, which {@link
-     * LayeredSlopesMod} reads and logs once per tick if it's large enough to plausibly explain a
-     * tick running over budget. {@link #build}'s own round-4 cache means this is near-zero for
-     * terrain already visited (repeat hits are cheap); it only grows when a tick's work touches
-     * BLOCKS whose corner configuration has never been resolved before -- exactly what a moving
-     * entity's collision sweep does continuously while advancing across not-yet-visited terrain,
-     * and exactly the scenario {@code SlantedRampShapesTest#coldCollisionBuildStaysWithinItsOwnSeparateBudget}
-     * already measures the PER-CALL cost of (consistently tens of milliseconds per cold call,
-     * unchanged since round 7) -- a handful of such calls within one 50ms tick budget is already
-     * enough to blow it. This makes that multiplication VISIBLE on a live server, in real time,
-     * rather than left as an inference from a static per-call benchmark.
+     * can't be cleanly separated by pure analysis alone. {@link CollisionStepHeightTest} bounds
+     * collision-step height for the SAME-LEVEL, shared-edge, single-material cases it covers (see
+     * that class's own doc for exactly what it does and does NOT rule out -- it does not exercise
+     * a material join or a staggered-Y boundary, so it is not a general refutation of movement-
+     * clipping for every possible configuration, including whatever John's specific Zippy crest
+     * actually is). This counter is a SEPARATE, independent diagnostic -- a direct, live
+     * measurement of how much real CPU time this class's own COLD (cache-miss) builds consume
+     * within the CURRENT server tick, which {@link LayeredSlopesMod} reads and logs once per tick
+     * if it's large enough to plausibly explain a tick running over budget. {@link #build}'s own
+     * round-4 cache means this is near-zero for terrain already visited (repeat hits are cheap);
+     * it only grows when a tick's work touches BLOCKS whose corner configuration has never been
+     * resolved before -- exactly what a moving entity's collision sweep does continuously while
+     * advancing across not-yet-visited terrain, and exactly the scenario {@code
+     * SlantedRampShapesTest#coldCollisionBuildStaysWithinItsOwnSeparateBudget} already measures
+     * the PER-CALL cost of (consistently tens of milliseconds per cold call, unchanged since round
+     * 7) -- a handful of such calls within one 50ms tick budget is already enough to blow it. This
+     * makes that cost VISIBLE on a live server, in real time, as a genuine, measured, plausible
+     * CONTRIBUTOR -- it is diagnostic evidence that this cost exists and could plausibly matter,
+     * not proof of what actually caused the slowdown in John's specific Zippy session, which this
+     * round's measurements (taken on a {@code GameTestServer} scene) were never positioned to
+     * establish on their own.
      *
      * <p>MINECRAFT-626 round 12 (self-review on PR #14 @ 482b9e8): the first version of this
      * counter was a single process-wide {@code AtomicLong}, written by WHATEVER thread happened

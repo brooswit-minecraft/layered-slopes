@@ -7,12 +7,12 @@ import org.junit.jupiter.api.Test;
 /**
  * MINECRAFT-626 round 11 (John, v0.5.6 Zippy "W-only" data): with Slanted ON, climbing a slope
  * near a crest (X~104) took ~3x more SERVER TICKS than flat movement, with "small/repeated
- * advances" right at the crest -- the classic SYMPTOM of a collision box-step exceeding
- * vanilla's auto-step height (0.6 blocks / 9.6 sixteenths): an entity can only climb that much
- * per tick, so a staircase of boxes with any single riser taller than that forces multiple ticks
- * per riser instead of one smooth climb.
+ * advances" right at the crest -- a SYMPTOM consistent with (among other possible causes) a
+ * collision box-step exceeding vanilla's auto-step height (0.6 blocks / 9.6 sixteenths): an
+ * entity can only climb that much per tick, so a staircase of boxes with any single riser taller
+ * than that would force multiple ticks per riser instead of one smooth climb.
  *
- * <p>This test is the actual check of that hypothesis against the REAL production grid-box
+ * <p>This test checks that specific hypothesis against the REAL production grid-box
  * decomposition {@link SlantedRampShapes#build} uses (not a reimplementation): it computes,
  * using the exact same {@link SlantedLayeredGeometry#heightAt} function and the exact same
  * grid-resolution choice ({@link SlantedRampShapes#spread}/{@link SlantedRampShapes#LOW_GRID}/
@@ -20,17 +20,22 @@ import org.junit.jupiter.api.Test;
  * buildUncached} itself uses, the height at every grid box's own center, across a broad sweep of
  * corner/own-height combinations spanning the full {@code [0,16]} range (including the FULL/
  * EMPTY override extremes) -- both WITHIN a single cell's grid, and ACROSS the shared boundary
- * between two adjacent cells (the actual "walking from one block to the next" case, with the
- * shared edge pinned to the identical value for both cells, matching {@code CornerHeights}'
- * real bridging guarantee) -- and asserts the worst adjacent-box height delta found anywhere
- * stays under the vanilla auto-step threshold.
+ * between two adjacent cells of the SAME material at the SAME Y level (the shared edge pinned to
+ * the identical value for both cells, matching {@code CornerHeights}' real bridging guarantee) --
+ * and asserts the worst adjacent-box height delta found anywhere stays under the vanilla
+ * auto-step threshold.
  *
- * <p>Result (see the asserted bound below for the exact measured worst case): the worst step
- * found, across this whole sweep, both within a cell and across a cell boundary, is nowhere
- * close to the 9.6-sixteenth threshold -- confirming the box decomposition itself is NOT the
- * mechanism behind the crest stutter John reported. The round-11 investigation report explains
- * why that symptom is attributed instead to tick/packet batching from residual cold {@code
- * getCollisionShape} cost paid during active movement, not movement clipping.
+ * <p><b>What this bounds, and what it does NOT (John's correction, round 12 -- read before citing
+ * this result anywhere):</b> the worst step found, across this whole sweep, is nowhere close to
+ * the 9.6-sixteenth threshold -- so collision-step height stays bounded for every SAME-LEVEL,
+ * shared-edge, single-material configuration this sweep covers. It does NOT exercise a material
+ * JOIN between two different registered blocks (e.g. sandstone meeting stone -- this test only
+ * ever varies CORNER HEIGHT, never the block identity on either side of a boundary), and it does
+ * NOT exercise staggered-Y supports (one cell's collision column sitting a block above or below
+ * its neighbor's, the cross-Y bridging case {@link io.github.brooswitminecraft.layeredslopes.slanted.CornerHeights}
+ * handles separately). This result does NOT rule out the specific Zippy crest John reported,
+ * which may involve either of those untested characteristics -- it bounds collision-step height
+ * for the cases actually covered here, nothing more.
  */
 class CollisionStepHeightTest {
 
@@ -91,12 +96,15 @@ class CollisionStepHeightTest {
     }
 
     /**
-     * The actual "walking from one block into the next" case: two cells sharing an edge, with
-     * that shared edge pinned to the SAME value for both (matching {@code CornerHeights}' real
-     * bridging guarantee -- confirmed separately by {@code
+     * One "walking from one block into the next" case -- SAME level, SAME material on both
+     * sides, with the shared edge pinned to the SAME value for both cells (matching {@code
+     * CornerHeights}' real bridging guarantee -- confirmed separately by {@code
      * SlantedLayeredGeometryTest#sharedEdgeAgreesBetweenTwoCellsWithDifferentOwnHeightsForFloor}/
      * {@code ...ForCeiling}), checking the step right at that boundary: cell A's last grid box
-     * center against cell B's first grid box center, exactly one real-world step apart.
+     * center against cell B's first grid box center, exactly one real-world step apart. This
+     * does NOT cover a material join (different registered blocks on either side) or a
+     * staggered-Y boundary (the neighbor's collision column a block above/below this cell's own)
+     * -- see this class's own doc for why neither is ruled out by this test.
      */
     @Test
     void crossCellBoundaryAdjacentBoxStepsStayUnderTheAutoStepThreshold() {
