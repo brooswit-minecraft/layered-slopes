@@ -142,12 +142,82 @@ class SharedCornerMathTest {
     }
 
     @Test
+    void cellAcceptsOneBlockOfCrossYShift() {
+        // MINECRAFT-626: CornerHeights feeds Cell a neighbor's height shifted by a whole block
+        // (+/-16) when the actual bridging neighbor sits one world Y away (a natural terrain
+        // step) -- the validated range widened accordingly must accept this, not just a same-Y
+        // [0,16] value.
+        assertTrue(Cell.of(17).eligible());
+        assertTrue(Cell.of(-8).eligible());
+        assertTrue(Cell.of(32).eligible());
+    }
+
+    @Test
     void cellRejectsOutOfRangeEligibleHeights() {
         try {
-            Cell.of(17);
+            Cell.of(41);
             throw new AssertionError("expected IllegalArgumentException");
         } catch (IllegalArgumentException expected) {
             // expected
         }
+        try {
+            Cell.of(-25);
+            throw new AssertionError("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    void clampToLocalCellLeavesInRangeHeightsUnchanged() {
+        // [MIN_LAYERS, MAX_LAYERS] = [1,16] is the SAME domain every real (non-shifted) height
+        // already lives in throughout this codebase (LAYERS is never 0 -- see Cell's own
+        // pre-existing [MIN_LAYERS,MAX_LAYERS] validation) -- 0 is not an in-range value here.
+        assertEquals(1, SharedCornerMath.clampToLocalCell(1));
+        assertEquals(8, SharedCornerMath.clampToLocalCell(8));
+        assertEquals(16, SharedCornerMath.clampToLocalCell(16));
+    }
+
+    @Test
+    void clampToLocalCellCapsAboveMaxToTheCeiling() {
+        // MINECRAFT-626: a junction resolved from a neighbor one block ABOVE this cell can land
+        // above this cell's own ceiling (e.g. this cell's own height 14 averaged with a shifted
+        // neighbor height of 18 -- 2 sixteenths above this cell's own top -- is 16, right at the
+        // boundary; anything higher than that must still cap at 16, never poke through).
+        assertEquals(16, SharedCornerMath.clampToLocalCell(18));
+        assertEquals(16, SharedCornerMath.clampToLocalCell(32));
+    }
+
+    @Test
+    void clampToLocalCellCapsBelowMinToTheFloor() {
+        // Caps at MIN_LAYERS (1), not a literal geometric 0 -- consistent with every real LAYERS
+        // value already being >= 1 throughout this codebase (a layered block can never represent
+        // "0 layers"), so a bridged corner never renders a fully-degenerate zero-height sliver
+        // either; this is at most a 1/16-block approximation right at the extreme boundary case.
+        assertEquals(1, SharedCornerMath.clampToLocalCell(-2));
+        assertEquals(1, SharedCornerMath.clampToLocalCell(-16));
+        assertEquals(1, SharedCornerMath.clampToLocalCell(0));
+    }
+
+    @Test
+    void crossYStepTouchesNearTheSharedBoundary() {
+        // The natural-terrain-step case end to end: a center cell at local height 14, and the
+        // ACTUAL bridging neighbor one block higher with local height 2 (fed into this junction
+        // already shifted into the center's frame: 2 + 1*16 = 18, mirroring what
+        // CornerHeights.resolve(..., dy) computes). The shared junction height averages to 16 --
+        // exactly the center's own ceiling, which clampToLocalCell leaves unchanged. From the
+        // neighbor's own side, this same vertex resolves to (14 - 16 + 2) / 2 = 0, clamped to this
+        // codebase's floor convention of 1 (see clampToLocalCellCapsBelowMinToTheFloor) -- so both
+        // cells independently land within 1/16 of the single world point where a center cell's
+        // ceiling meets a one-block-higher neighbor's floor, confirming they actually meet (not a
+        // perfect zero-error touch, but the closest approximation either cell's own [1,16]-bounded
+        // geometry can represent).
+        OptionalInt centerSide = SharedCornerMath.junctionHeight(Cell.of(14), Cell.of(14), Cell.of(18), Cell.of(18));
+        assertTrue(centerSide.isPresent());
+        assertEquals(16, SharedCornerMath.clampToLocalCell(centerSide.getAsInt()));
+
+        OptionalInt neighborSide = SharedCornerMath.junctionHeight(Cell.of(2), Cell.of(2), Cell.of(-2), Cell.of(-2));
+        assertTrue(neighborSide.isPresent());
+        assertEquals(1, SharedCornerMath.clampToLocalCell(neighborSide.getAsInt()));
     }
 }

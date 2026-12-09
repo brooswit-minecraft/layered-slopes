@@ -213,4 +213,57 @@ class SlantedLayeredGeometryTest {
         assertEquals(SlantedLayeredGeometry.heightOf(Corner.SW, 4, 10, 12, 2),
                 SlantedLayeredGeometry.heightOf(Corner.SW, corners));
     }
+
+    /**
+     * MINECRAFT-626: {@code SlantedLayeredBakedModel.sideQuad}'s side-wall vertex order (NOT
+     * reachable from this Minecraft-free test module -- see {@code SlantedLayeredBakedModel}'s
+     * own {@code FaceRoute} doc comment for why) must reverse for a ceiling cell exactly like
+     * {@link #clockwiseVertexOrder} already does for the cap face, for the same reason: a
+     * triangle's normal Z-component (the relevant axis for a NORTH/SOUTH wall) depends only on
+     * X/Y, so remapping the flat edge from y=0 (floor) to y=1 (ceiling) alone cannot flip which
+     * way the quad's WINDING faces. This test independently recomputes that exact vertex layout
+     * (same as {@code sideQuad}'s {@code leftX/flatY/leftZ}, {@code rightX/flatY/rightZ}, {@code
+     * rightX/rightY/rightZ}, {@code leftX/leftY/leftZ} sequence, concretely for a NORTH-facing
+     * wall: flat x in [0,1] at z=0) and asserts the cross product actually flips sign when the
+     * sequence is reversed for the ceiling case -- confirming the fix with real arithmetic rather
+     * than trusting the analogy to the cap face.
+     */
+    @Test
+    void sideWallVertexOrderMustReverseForCeilingToKeepTheSameOutwardWinding() {
+        float leftX = 1f, leftZ = 0f, rightX = 0f, rightZ = 0f; // a NORTH wall's flat x/z extent
+        float floorRightY = 0.5f; // one real (non-degenerate) corner height is enough for this check
+        float[][] floorOrder = {
+            {leftX, 0f, leftZ}, {rightX, 0f, rightZ}, {rightX, floorRightY, rightZ},
+        };
+        assertFaceNormalZSign(floorOrder[0], floorOrder[1], floorOrder[2], false); // expect negative Z, matching NORTH's (0,0,-1)
+
+        // Ceiling case: same x/z, but the flat edge is now at y=1 and the sloped edge uses a
+        // ceiling-mirrored corner height -- an arbitrary in-range value distinct from the floor
+        // case's, since the mirroring itself isn't what's under test.
+        float ceilingLeftY = 0.3f, ceilingRightY = 0.6f;
+        float[][] ceilingUnreversed = {
+            {leftX, 1f, leftZ}, {rightX, 1f, rightZ}, {rightX, ceilingRightY, rightZ}, {leftX, ceilingLeftY, leftZ},
+        };
+        // Using the SAME (unreversed) order as the floor case on ceiling's Y values is the bug:
+        // the winding flips to the WRONG (positive-Z) sign even though the explicit shading
+        // normal passed to the renderer separately would still say -Z, mismatching winding vs.
+        // shading -- the MINECRAFT-626 "see-through ceiling polygon" finding.
+        assertFaceNormalZSign(ceilingUnreversed[0], ceilingUnreversed[1], ceilingUnreversed[2], true);
+
+        float[][] ceilingReversed = {
+            ceilingUnreversed[3], ceilingUnreversed[2], ceilingUnreversed[1], ceilingUnreversed[0],
+        };
+        assertFaceNormalZSign(ceilingReversed[0], ceilingReversed[1], ceilingReversed[2], false);
+    }
+
+    private static void assertFaceNormalZSign(float[] a, float[] b, float[] c, boolean expectPositive) {
+        float[] ab = subtract(b, a);
+        float[] ac = subtract(c, a);
+        float normalZ = ab[0] * ac[1] - ab[1] * ac[0];
+        if (expectPositive) {
+            assertTrue(normalZ > 0f, "expected a positive-Z triangle normal, got Z=" + normalZ);
+        } else {
+            assertTrue(normalZ < 0f, "expected a negative-Z triangle normal, got Z=" + normalZ);
+        }
+    }
 }

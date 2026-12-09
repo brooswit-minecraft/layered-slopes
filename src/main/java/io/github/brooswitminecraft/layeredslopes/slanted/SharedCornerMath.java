@@ -35,12 +35,22 @@ public final class SharedCornerMath {
      */
     public static final int MAX_BRIDGE_DELTA = 8;
 
-    /** One cell's contribution to a shared corner. */
+    /**
+     * One cell's contribution to a shared corner. {@code height} is sixteenths, normally a raw
+     * {@code LayeredBlock.LAYERS} value (always {@code [MIN_LAYERS, MAX_LAYERS]}) -- but
+     * MINECRAFT-626 also feeds this a neighbor's height SHIFTED by a whole block (+/-16) when
+     * {@link CornerHeights} found the actual bridging neighbor one world Y away (a natural
+     * terrain step), re-expressed in the center cell's own Y frame so the two remain directly
+     * comparable. The validated range below is widened accordingly (one block of shift, plus
+     * {@link #MAX_BRIDGE_DELTA}'s own margin) -- still a sanity bound against genuine nonsense,
+     * not the tight {@code [MIN_LAYERS, MAX_LAYERS]} invariant a same-Y value always satisfies.
+     */
     public record Cell(boolean eligible, int height) {
         public static final Cell INELIGIBLE = new Cell(false, 0);
+        private static final int SHIFTED_BOUND = 16 + MAX_BRIDGE_DELTA;
 
         public Cell {
-            if (eligible && (height < LayerMath.MIN_LAYERS || height > LayerMath.MAX_LAYERS)) {
+            if (eligible && (height < LayerMath.MIN_LAYERS - SHIFTED_BOUND || height > LayerMath.MAX_LAYERS + SHIFTED_BOUND)) {
                 throw new IllegalArgumentException("eligible height out of range: " + height);
             }
         }
@@ -48,6 +58,24 @@ public final class SharedCornerMath {
         public static Cell of(int height) {
             return new Cell(true, height);
         }
+    }
+
+    /**
+     * Caps a resolved junction/edge height to one cell's own local {@code [MIN_LAYERS,
+     * MAX_LAYERS]} span. MINECRAFT-626: {@link CornerHeights}'s cross-Y neighbor search can
+     * resolve a shared height expressed up to one whole block (+/-16) outside that span when the
+     * actual bridging neighbor sits a block higher/lower (a natural terrain step) -- a cell can
+     * only ever render/collide within its own [0,16] local range, so the shared point caps at this
+     * cell's own floor/ceiling. The neighbor independently resolves and clamps the exact same
+     * junction from its own side (with this cell now playing the shifted role); when the true
+     * shared world height falls exactly on the boundary between the two cells, both clamp to the
+     * value that actually makes them visually meet (one maxes out at its own ceiling, the other
+     * bottoms out at its own floor -- the same world point when the two cells are exactly one
+     * block apart). Off that exact boundary this is the closest approximation either cell's own
+     * geometry can represent, not a perfect single-point meeting across the step.
+     */
+    public static int clampToLocalCell(int height) {
+        return Math.max(LayerMath.MIN_LAYERS, Math.min(LayerMath.MAX_LAYERS, height));
     }
 
     /**

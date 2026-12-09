@@ -76,13 +76,18 @@ public final class CornerHeights {
     public record ResolvedCorners(int nw, int ne, int sw, int se) {
     }
 
-    /** Resolves {@code corners} against {@code ownHeight}, the cell's own flat (non-bridged) height. */
+    /**
+     * Resolves {@code corners} against {@code ownHeight}, the cell's own flat (non-bridged)
+     * height, clamped per-corner to this cell's own local range (see {@link
+     * SharedCornerMath#clampToLocalCell} for why MINECRAFT-626's cross-Y neighbor search makes
+     * that clamp necessary here).
+     */
     public static ResolvedCorners resolve(Corners corners, int ownHeight) {
         return new ResolvedCorners(
-                corners.nw().orElse(ownHeight),
-                corners.ne().orElse(ownHeight),
-                corners.sw().orElse(ownHeight),
-                corners.se().orElse(ownHeight));
+                SharedCornerMath.clampToLocalCell(corners.nw().orElse(ownHeight)),
+                SharedCornerMath.clampToLocalCell(corners.ne().orElse(ownHeight)),
+                SharedCornerMath.clampToLocalCell(corners.sw().orElse(ownHeight)),
+                SharedCornerMath.clampToLocalCell(corners.se().orElse(ownHeight)));
     }
 
     /**
@@ -92,10 +97,20 @@ public final class CornerHeights {
      * non-layered full block, air or fluid is always ineligible -- see {@link SharedCornerMath.Cell}).
      */
     static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor) {
+        return resolve(block, neighbor, anchor, 0);
+    }
+
+    /**
+     * {@code dy} re-expresses a neighbor found {@code dy} blocks above/below the center cell's own
+     * Y into the center's frame (MINECRAFT-626: see {@link #resolveNeighbor}) by shifting a whole
+     * block (16 sixteenths) per {@code dy}, so two eligible cells at different world Y but the same
+     * effective world-space reference surface still compare equal.
+     */
+    private static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor, int dy) {
         if (!neighbor.is(block) || neighbor.getValue(LayeredBlock.ANCHOR) != anchor) {
             return SharedCornerMath.Cell.INELIGIBLE;
         }
-        return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS));
+        return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + dy * 16);
     }
 
     /**
@@ -116,14 +131,35 @@ public final class CornerHeights {
         return level.getBlockState(pos);
     }
 
+    /** Y offsets (in blocks, relative to the center cell) tried for a bridging neighbor, in priority order. */
+    private static final int[] NEIGHBOR_DY = {0, 1, -1};
+
     /**
-     * Resolves the neighbor cell at {@code pos} from whatever {@link #resolveLoadedState} can
-     * safely read, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge or diagonal
-     * alike -- is always treated as ineligible rather than read.
+     * Resolves the neighbor column at {@code pos}'s XZ, preferring the cell at the center's own Y
+     * but also trying one block above/below (see {@link #NEIGHBOR_DY}) -- a natural terrain step
+     * routinely puts the actual touching eligible layered column at an adjacent Y, never the
+     * center's own (MINECRAFT-626: a natural four-column corner where two columns meet only
+     * because one sits a block higher/lower than the other). Returns the FIRST eligible candidate
+     * found in that order; {@link #resolve(LayeredBlock, BlockState, Anchor, int)} re-expresses
+     * its height in the center's own Y frame so it stays directly comparable regardless of which
+     * Y it was actually found at. Every candidate position goes through {@link #resolveLoadedState}
+     * first, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge, diagonal, or a
+     * different Y in the same already-loaded column alike -- is always treated as ineligible
+     * rather than read.
      */
     private static SharedCornerMath.Cell resolveNeighbor(BlockGetter level, BlockPos pos, LayeredBlock block, Anchor anchor) {
-        BlockState neighbor = resolveLoadedState(level, pos);
-        return neighbor == null ? SharedCornerMath.Cell.INELIGIBLE : resolve(block, neighbor, anchor);
+        for (int dy : NEIGHBOR_DY) {
+            BlockPos candidate = dy == 0 ? pos : pos.above(dy);
+            BlockState neighbor = resolveLoadedState(level, candidate);
+            if (neighbor == null) {
+                continue;
+            }
+            SharedCornerMath.Cell resolved = resolve(block, neighbor, anchor, dy);
+            if (resolved.eligible()) {
+                return resolved;
+            }
+        }
+        return SharedCornerMath.Cell.INELIGIBLE;
     }
 
     /**
