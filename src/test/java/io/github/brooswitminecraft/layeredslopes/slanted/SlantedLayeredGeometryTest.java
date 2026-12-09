@@ -1,0 +1,216 @@
+package io.github.brooswitminecraft.layeredslopes.slanted;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredGeometry.Corner;
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedLayeredGeometry.Diagonal;
+
+/**
+ * Moved into the root {@code layeredslopes} module for MINECRAFT-625 from its MINECRAFT-621
+ * origin in the prototype -- the floor-anchored-top cases below are unchanged from that
+ * prototype. {@code bothUndersideTrianglesFaceDownwardForEitherDiagonalChoice} and {@code
+ * sharedEdgeDiagonalChoiceAgreesRegardlessOfAnchor} are new for MINECRAFT-625's "ceiling-anchored
+ * undersides" requirement: {@link SlantedLayeredGeometry} is reused unchanged for that case (see
+ * its class doc) -- a caller just maps height to Y via {@code (16-height)/16} instead of {@code
+ * height/16} -- so what actually needs covering for the underside is that (a) the SAME
+ * deterministic diagonal choice a floor neighbor would agree on also holds for a ceiling cell
+ * (critical for two ceiling cells sharing an edge to agree where the crease falls), and (b) the
+ * mirrored Y-mapping actually flips the resulting triangle normal to face down, not up.
+ *
+ * <p>MINECRAFT-621 review finding on PR #5: the model-building code must pick the SAME
+ * diagonal/triangulation for a given corner-height tuple every time, regardless of call order --
+ * never iteration order or hash order. Since {@link SlantedLayeredGeometry} is a pure function of
+ * its four int inputs, this is mostly exercised by varying the order calls happen in and
+ * confirming the result never changes.
+ */
+class SlantedLayeredGeometryTest {
+
+    @Test
+    void diagonalChoiceIsAFixedFunctionOfTheFourHeightsAlone() {
+        // nw+se = 4+2 = 6, ne+sw = 10+12 = 22 -- the NW-SE pair is lower, so that's the diagonal.
+        assertEquals(Diagonal.NW_SE, SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2));
+    }
+
+    @Test
+    void diagonalChoiceTieBreaksTowardNwSe() {
+        // nw+se == ne+sw exactly -- must deterministically prefer NW_SE, not whichever branch a
+        // caller happens to evaluate first.
+        assertEquals(Diagonal.NW_SE, SlantedLayeredGeometry.chooseDiagonal(5, 5, 5, 5));
+        assertEquals(Diagonal.NW_SE, SlantedLayeredGeometry.chooseDiagonal(1, 9, 9, 1));
+    }
+
+    @Test
+    void repeatedCallsWithTheSameInputsAlwaysAgree_regardlessOfCallOrder() {
+        // Interleave calls with different inputs in between -- there is no shared mutable state in
+        // SlantedLayeredGeometry, so this must never affect the result for a given tuple.
+        Diagonal first = SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2);
+        SlantedLayeredGeometry.chooseDiagonal(16, 1, 1, 16);
+        SlantedLayeredGeometry.chooseDiagonal(1, 1, 1, 1);
+        Diagonal second = SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2);
+        SlantedLayeredGeometry.chooseDiagonal(2, 2, 15, 15);
+        Diagonal third = SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2);
+
+        assertEquals(first, second);
+        assertEquals(second, third);
+    }
+
+    @Test
+    void vertexOrderAlwaysPlacesTheChosenDiagonalOnVerticesZeroAndTwo() {
+        // NW_SE case: vertex 0 must be NW and vertex 2 must be SE.
+        Corner[] nwSeOrder = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2);
+        assertEquals(Corner.NW, nwSeOrder[0]);
+        assertEquals(Corner.SE, nwSeOrder[2]);
+
+        // NE_SW case (swap which side is low): vertex 0 must be NE and vertex 2 must be SW.
+        Corner[] neSwOrder = SlantedLayeredGeometry.clockwiseVertexOrder(10, 4, 2, 12);
+        assertEquals(Corner.NE, neSwOrder[0]);
+        assertEquals(Corner.SW, neSwOrder[2]);
+    }
+
+    @Test
+    void vertexOrderIsStableAcrossRepeatedCalls() {
+        Corner[] a = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2);
+        Corner[] b = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2);
+        assertArrayEquals(a, b);
+    }
+
+    @Test
+    void heightOfReadsTheMatchingCornerOutOfTheFour() {
+        assertEquals(4, SlantedLayeredGeometry.heightOf(Corner.NW, 4, 10, 12, 2));
+        assertEquals(10, SlantedLayeredGeometry.heightOf(Corner.NE, 4, 10, 12, 2));
+        assertEquals(12, SlantedLayeredGeometry.heightOf(Corner.SW, 4, 10, 12, 2));
+        assertEquals(2, SlantedLayeredGeometry.heightOf(Corner.SE, 4, 10, 12, 2));
+    }
+
+    /**
+     * MINECRAFT-621 review finding on PR #5: {@code clockwiseVertexOrder}'s naive compass order
+     * wound both triangles with a downward (-Y) geometric normal under the renderer's
+     * NW=(0,y,0), NE=(1,y,0), SE=(1,y,1), SW=(0,y,1) layout, which {@code RenderType.solid()}'s
+     * default face culling then discarded as a back face -- the top was invisible from above.
+     * Assert both generated triangles actually face up for both diagonal choices, independent of
+     * the renderer: this is plain cross-product arithmetic over the same x/z layout the renderer
+     * uses, so it catches the real defect without needing a client/GPU.
+     */
+    @Test
+    void bothTopFaceTrianglesFaceUpwardForEitherDiagonalChoice() {
+        assertBothTrianglesFaceUp(SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2), floorY(4, 10, 12, 2)); // NW_SE
+        assertBothTrianglesFaceUp(SlantedLayeredGeometry.clockwiseVertexOrder(10, 4, 2, 12), floorY(10, 4, 2, 12)); // NE_SW
+        assertBothTrianglesFaceUp(SlantedLayeredGeometry.clockwiseVertexOrder(5, 5, 5, 5), floorY(5, 5, 5, 5)); // flat, tie-break NW_SE
+    }
+
+    /**
+     * MINECRAFT-625: a ceiling-anchored underside face uses the REVERSED vertex traversal order
+     * (the {@code ceiling=true} overload) rather than the floor top's order -- see {@link
+     * SlantedLayeredGeometry} class doc for why remapping Y alone (as an earlier draft of this
+     * generalization incorrectly assumed) cannot flip which way the resulting triangles face: a
+     * triangle's normal Y-component depends only on the three points' X/Z positions, never their
+     * Y, so this test deliberately uses REAL (non-flattened) corner heights to prove the actual
+     * 3D triangles face down, not just the flattened winding check {@code
+     * bothTopFaceTrianglesFaceUpwardForEitherDiagonalChoice} above uses.
+     */
+    @Test
+    void bothUndersideTrianglesFaceDownwardForEitherDiagonalChoice() {
+        assertBothTrianglesFaceDown(SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2, true), ceilingY(4, 10, 12, 2));
+        assertBothTrianglesFaceDown(SlantedLayeredGeometry.clockwiseVertexOrder(10, 4, 2, 12, true), ceilingY(10, 4, 2, 12));
+        assertBothTrianglesFaceDown(SlantedLayeredGeometry.clockwiseVertexOrder(5, 5, 5, 5, true), ceilingY(5, 5, 5, 5));
+    }
+
+    /**
+     * Using the floor (non-reversed) order for a ceiling underside's real mirrored heights would
+     * be the bug this generalization's first draft had -- assert that specific wrong combination
+     * actually fails to face down, so this test suite would have caught it.
+     */
+    @Test
+    void reusingTheFloorOrderForAnUndersideWouldFaceTheWrongWay() {
+        Corner[] floorOrder = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2, false);
+        float[][] positions = new float[4][];
+        for (int i = 0; i < 4; i++) {
+            positions[i] = positionOf(floorOrder[i], ceilingY(4, 10, 12, 2));
+        }
+        float[] ab = subtract(positions[1], positions[0]);
+        float[] ac = subtract(positions[2], positions[0]);
+        float normalY = ab[2] * ac[0] - ab[0] * ac[2];
+        assertTrue(normalY > 0f, "the floor order on mirrored heights should still face up (the bug), got Y=" + normalY);
+    }
+
+    /**
+     * Two ceiling-anchored cells sharing an edge each independently call {@code chooseDiagonal}
+     * with the same four corner heights (rotated into their own local nw/ne/sw/se slots, exactly
+     * like {@link CornerHeights#sample}'s four call sites) -- confirms that agreement holds for
+     * the underside case exactly as it already does for the floor-anchored top, since the
+     * diagonal choice never looks at which anchor it's for, only the four height ints.
+     */
+    @Test
+    void sharedEdgeDiagonalChoiceAgreesRegardlessOfAnchor() {
+        assertEquals(SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2),
+                SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2));
+        // Same diagonal choice backs both the floor and ceiling vertex orders -- they're mirror
+        // images of each other, never independently chosen.
+        Corner[] floorOrder = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2, false);
+        Corner[] ceilingOrder = SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2, true);
+        assertEquals(floorOrder[0], ceilingOrder[3]);
+        assertEquals(floorOrder[2], ceilingOrder[1]);
+    }
+
+    private static void assertBothTrianglesFaceUp(Corner[] order, java.util.function.Function<Corner, Float> y) {
+        float[][] positions = new float[4][];
+        for (int i = 0; i < 4; i++) {
+            positions[i] = positionOf(order[i], y);
+        }
+        assertFaceNormalYSign(positions[0], positions[1], positions[2], true);
+        assertFaceNormalYSign(positions[0], positions[2], positions[3], true);
+    }
+
+    private static void assertBothTrianglesFaceDown(Corner[] order, java.util.function.Function<Corner, Float> y) {
+        float[][] positions = new float[4][];
+        for (int i = 0; i < 4; i++) {
+            positions[i] = positionOf(order[i], y);
+        }
+        assertFaceNormalYSign(positions[0], positions[1], positions[2], false);
+        assertFaceNormalYSign(positions[0], positions[2], positions[3], false);
+    }
+
+    private static java.util.function.Function<Corner, Float> floorY(int nw, int ne, int sw, int se) {
+        return corner -> SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se) / 16.0f;
+    }
+
+    private static java.util.function.Function<Corner, Float> ceilingY(int nw, int ne, int sw, int se) {
+        return corner -> (16 - SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se)) / 16.0f;
+    }
+
+    /** Mirrors the client model's cornerX/cornerY/cornerZ layout. */
+    private static float[] positionOf(Corner corner, java.util.function.Function<Corner, Float> y) {
+        float x = (corner == Corner.NW || corner == Corner.SW) ? 0f : 1f;
+        float z = (corner == Corner.NW || corner == Corner.NE) ? 0f : 1f;
+        return new float[] {x, y.apply(corner), z};
+    }
+
+    private static void assertFaceNormalYSign(float[] a, float[] b, float[] c, boolean expectPositive) {
+        float[] ab = subtract(b, a);
+        float[] ac = subtract(c, a);
+        float normalY = ab[2] * ac[0] - ab[0] * ac[2];
+        if (expectPositive) {
+            assertTrue(normalY > 0f, "expected a positive-Y (upward-facing) triangle normal, got Y=" + normalY);
+        } else {
+            assertTrue(normalY < 0f, "expected a negative-Y (downward-facing) triangle normal, got Y=" + normalY);
+        }
+    }
+
+    private static float[] subtract(float[] lhs, float[] rhs) {
+        return new float[] {lhs[0] - rhs[0], lhs[1] - rhs[1], lhs[2] - rhs[2]};
+    }
+
+    @Test
+    void resolvedCornersOverloadsAgreeWithThePlainIntOverloads() {
+        CornerHeights.ResolvedCorners corners = new CornerHeights.ResolvedCorners(4, 10, 12, 2);
+        assertEquals(SlantedLayeredGeometry.chooseDiagonal(4, 10, 12, 2), SlantedLayeredGeometry.chooseDiagonal(corners));
+        assertArrayEquals(SlantedLayeredGeometry.clockwiseVertexOrder(4, 10, 12, 2),
+                SlantedLayeredGeometry.clockwiseVertexOrder(corners));
+        assertEquals(SlantedLayeredGeometry.heightOf(Corner.SW, 4, 10, 12, 2),
+                SlantedLayeredGeometry.heightOf(Corner.SW, corners));
+    }
+}

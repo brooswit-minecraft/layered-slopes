@@ -14,10 +14,13 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
+
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedSlopesConfig;
 
 /**
  * Entry point and registry for the layered block family, extracted from Dynamic Terrain
@@ -151,6 +154,8 @@ public class LayeredSlopesMod {
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
         modEventBus.addListener(this::addCreative);
+        // MINECRAFT-625: opt-in switch for in-place slanted reshaping of the blocks above.
+        modContainer.registerConfig(ModConfig.Type.COMMON, SlantedSlopesConfig.SPEC);
         LOGGER.info("Layered Slopes loaded");
     }
 
