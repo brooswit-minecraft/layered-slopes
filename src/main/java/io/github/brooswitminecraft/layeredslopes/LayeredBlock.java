@@ -136,7 +136,7 @@ public class LayeredBlock extends Block {
         if (!SlantedSlopesConfig.isEnabled()) {
             return shapeOf(state);
         }
-        return SlantedRampShapes.build(state.getValue(ANCHOR), resolvedCorners(state, level, pos));
+        return SlantedRampShapes.build(state.getValue(ANCHOR), resolvedCorners(state, level, pos), state.getValue(LAYERS));
     }
 
     /**

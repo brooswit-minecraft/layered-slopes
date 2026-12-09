@@ -15,8 +15,6 @@ bump: patch
   as an eight-triangle fan around a center vertex at the cell's own original, unadjusted height,
   through the four resolved outer corners and the edge midpoints between them, instead of a
   single two-triangle quad across the four corners alone.
-
-### Known gaps
-- The collision shape has not been reworked to match the new eight-triangle cap fan exactly; it
-  still uses the existing four-quadrant-box approximation, which was already documented as not an
-  exact ramp mesh.
+- The collision shape now samples that same eight-triangle fan surface (a grid of boxes, each
+  sampled at its own footprint center) instead of the old four-quadrant-box approximation, which
+  only tracked the four resolved corners and had drifted from what the fan now renders.

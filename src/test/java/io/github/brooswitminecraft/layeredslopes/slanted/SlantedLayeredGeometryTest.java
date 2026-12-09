@@ -328,4 +328,48 @@ class SlantedLayeredGeometryTest {
         assertEquals(fromLeftCell, fromRightCell);
         assertEquals(9.125f, fromLeftCell);
     }
+
+    /**
+     * MINECRAFT-626 round 3 (Wroosbit review on PR #10): {@link SlantedLayeredGeometry#heightAt}
+     * is the single source of truth the new collision box decomposition (see {@code
+     * SlantedRampShapes}) samples -- these cases pin its exact value at every one of the fan's own
+     * defining points (the center, the four outer corners, and the four edge midpoints) plus one
+     * genuinely interior point, so a future change to the fan geometry can't silently drift
+     * without failing here first.
+     */
+    @Test
+    void heightAtMatchesEveryFanDefiningPointExactly() {
+        double nw = 2, ne = 10, se = 16, sw = 4;
+        double ownHeight = 5; // deliberately NOT the mean of the four corners (which is 8) -- the center must still land exactly here, not drift toward that mean.
+
+        // The center vertex: exactly ownHeight, regardless of the corners.
+        assertEquals(ownHeight, SlantedLayeredGeometry.heightAt(0.5, 0.5, nw, ne, sw, se, ownHeight));
+
+        // The four outer corners: exactly their own resolved value (cornerX/cornerZ convention:
+        // NW=(0,0), NE=(1,0), SE=(1,1), SW=(0,1)).
+        assertEquals(nw, SlantedLayeredGeometry.heightAt(0.0, 0.0, nw, ne, sw, se, ownHeight));
+        assertEquals(ne, SlantedLayeredGeometry.heightAt(1.0, 0.0, nw, ne, sw, se, ownHeight));
+        assertEquals(se, SlantedLayeredGeometry.heightAt(1.0, 1.0, nw, ne, sw, se, ownHeight));
+        assertEquals(sw, SlantedLayeredGeometry.heightAt(0.0, 1.0, nw, ne, sw, se, ownHeight));
+
+        // The four edge midpoints: the plain mean of their two adjoining corners.
+        assertEquals((nw + ne) / 2.0, SlantedLayeredGeometry.heightAt(0.5, 0.0, nw, ne, sw, se, ownHeight));
+        assertEquals((ne + se) / 2.0, SlantedLayeredGeometry.heightAt(1.0, 0.5, nw, ne, sw, se, ownHeight));
+        assertEquals((se + sw) / 2.0, SlantedLayeredGeometry.heightAt(0.5, 1.0, nw, ne, sw, se, ownHeight));
+        assertEquals((sw + nw) / 2.0, SlantedLayeredGeometry.heightAt(0.0, 0.5, nw, ne, sw, se, ownHeight));
+    }
+
+    @Test
+    void heightAtInteriorPointIsTheBarycentricInterpolationOfItsOwnTriangle() {
+        // A point inside the NW quadrant's "upper" triangle (center, Wmid, NW): pick a point
+        // exactly halfway between center and NW along that straight edge, which must then land
+        // exactly halfway between their two heights (any point on a triangle's own edge between
+        // two vertices is a pure 2-point linear interpolation, the simplest case to hand-verify).
+        double nw = 0, ne = 10, se = 10, sw = 10;
+        double ownHeight = 16;
+        double x = 0.25; // halfway between center.x=0.5 and NW.x=0
+        double z = 0.25; // halfway between center.z=0.5 and NW.z=0
+        double expected = (ownHeight + nw) / 2.0;
+        assertEquals(expected, SlantedLayeredGeometry.heightAt(x, z, nw, ne, sw, se, ownHeight), 1e-9);
+    }
 }
