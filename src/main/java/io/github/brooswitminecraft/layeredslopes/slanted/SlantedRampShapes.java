@@ -73,10 +73,15 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  *       deviation comfortably small, since deviation scales with the local height gradient) and
  *       only reaches for the expensive {@link #HIGH_GRID} when the configuration is actually
  *       steep enough to need it. Within whichever grid is chosen, consecutive boxes along a row
- *       that resolve to the exact SAME height (common even within an uneven configuration, since
- *       {@link SlantedLayeredGeometry#heightAt} is locally planar within each of the fan's eight
- *       triangles) are merged into one wider box before the union, cutting the number of {@code
- *       Shapes.joinUnoptimized} calls {@code optimize()} must later simplify.</li>
+ *       whose height stays within {@link #MAX_MERGED_RISER_SIXTEENTHS} of each other (an exact
+ *       tie, common even within an uneven configuration since {@link
+ *       SlantedLayeredGeometry#heightAt} is locally planar within each of the fan's eight
+ *       triangles, is just the zero-tolerance case of this same rule -- see {@link
+ *       #MAX_MERGED_RISER_SIXTEENTHS}'s own doc for round 15's reason this merge is no longer
+ *       exact-tie-only) are merged into one wider box before the union, cutting the number of
+ *       {@code Shapes.joinUnoptimized} calls {@code optimize()} must later simplify AND (round
+ *       15) the number of distinct riser boundaries a climbing entity's real step-up resolution
+ *       has to cross one tick at a time.</li>
  * </ol>
  *
  * <p>{@link LayeredBlock#getShape} (light occlusion, the block-outline cosmetic box, and similar
@@ -109,6 +114,51 @@ public final class SlantedRampShapes {
      * deviation well under one LAYERS unit too.
      */
     public static final double LOW_SPREAD_THRESHOLD = 4.0;
+
+    /**
+     * MINECRAFT-626 round 15 (John, real-movement reproduction at the 4/8/12-sandstone-into-
+     * stone ramp from comment 57981): vanilla's own real step-up algorithm (confirmed via a
+     * reflection-driven call into {@code Entity}'s real {@code collectCandidateStepUpHeights}/
+     * {@code collideWithShapes}, not a reimplementation -- see {@code
+     * RealMovementStepUpSimulator}) only considers the riser boundaries reachable within ONE
+     * tick's attempted horizontal movement, then advances up to the FIRST one it hits -- so
+     * {@link #HIGH_GRID}'s own fine 1/16-block-wide boxes, even though EVERY individual riser
+     * measures far under the 0.6-block auto-step threshold (confirmed separately by {@code
+     * CollisionStepHeightTest}), each cost their OWN separate tick to climb near a steep
+     * transition (a {@code FULL}-override corner meeting a solid full block): the real simulation
+     * measured 15-16 consecutive ticks advancing only 1/16 block each, matching John's reported
+     * "small/repeated advances" almost exactly in location.
+     *
+     * <p>This bounds how far apart the HIGHEST and LOWEST sampled columns absorbed into one
+     * row-merged box (see the merge loop in {@link #buildUncached}, which tracks the run's own
+     * running min/max as it extends -- not just each new column against the run's first sample,
+     * which a first version of this fix used and a real measurement caught the gap in: a run that
+     * dips well below its first sample before climbing back up can have every step individually
+     * stay within tolerance of the FIRST sample while its own middle column's true height is
+     * actually much farther from what the run ends up committing to) are allowed to be before a
+     * new box starts -- fewer, taller risers (each still far under the real 9.6-sixteenth
+     * auto-step threshold) means vanilla's step-up algorithm needs far fewer ticks to cross the
+     * same climb.
+     *
+     * <p>Chosen by actually measuring both sides of the real tradeoff this creates (fewer/taller
+     * risers helps climbing, but widens how far a merged box's committed height can sit from the
+     * true fan surface at some OTHER point in its own footprint -- the exact concern round 3
+     * rejected {@link #LOW_GRID} over), not picked blind: at the real 4/8/12-sandstone-into-stone
+     * configuration, {@code 1.0} still left a brief stutter (several ticks dropping well under
+     * the intended step); {@code 1.2} cleared it completely -- the real ramp walk measured
+     * EXACTLY 17 ticks, identical to Slanted OFF's own tick count and per-tick trace, both
+     * forward and in reverse -- while a broad sweep of real {@link #build} output (collision TOP
+     * at a point is the MAX across every box actually covering it, since {@code optimize()} can
+     * restructure a union into overlapping-footprint stacked slabs -- round 7's own note; checking
+     * any single box's own height in isolation undercounts real deviation) measured its worst
+     * case at 2.0 sixteenths -- comfortably under round 3's own already-rejected {@code LOW_GRID}
+     * bound (~2.44 sixteenths). See {@code SandstoneRampMovementTest} (the real-movement
+     * reproduction and fix verification, including reverse/diagonal traversal and a non-crest
+     * control) and {@code CollisionMergeDeviationTest} (the deviation measurement) for these
+     * numbers as permanent, enforced regressions, not just this comment's record of how the
+     * constant was chosen.
+     */
+    public static final double MAX_MERGED_RISER_SIXTEENTHS = 1.2;
 
     /**
      * MINECRAFT-626 round 4 (first attempt): a plain per-configuration cache. Kept -- it still
@@ -409,28 +459,45 @@ public final class SlantedRampShapes {
         for (int iz = 0; iz < grid; iz++) {
             double minZ = iz * cellSize;
             double centerZFraction = (minZ + cellSize / 2) / 16.0;
-            // Merge a whole run of consecutive same-height columns in this row into one wider
-            // box before joining -- heightAt is locally planar within each of the fan's eight
-            // triangles, so a run of identical sampled heights (not just a fully flat cell) is
-            // common even in an otherwise uneven configuration.
+            double[] heights = new double[grid];
+            for (int ix = 0; ix < grid; ix++) {
+                double centerXFraction = (ix * cellSize + cellSize / 2) / 16.0;
+                heights[ix] = SlantedLayeredGeometry.heightAt(centerXFraction, centerZFraction,
+                        corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+            }
+            // MINECRAFT-626 round 15: merge a whole run of consecutive columns into one wider box
+            // whenever doing so keeps EVERY sample already absorbed into that run within
+            // MAX_MERGED_RISER_SIXTEENTHS of every OTHER sample in it -- tracking the run's own
+            // running min/max, not just comparing each new column against the run's first sample
+            // (an earlier version of this fix did exactly that, and a real measurement caught the
+            // gap it leaves: a run that dips well below its first sample before climbing back up
+            // can have every single step stay within tolerance of the FIRST sample while its own
+            // middle column's true height is actually much farther from what the run commits to
+            // -- bounding the run's min/max directly closes that, regardless of direction). An
+            // exact tie, the ONLY case this merged before round 15, is just the zero-tolerance
+            // special case of this same rule. The emitted box uses the LAST column's height in
+            // the run, not the first: that is the height a player arriving from the west actually
+            // needs to climb onto, matching the direction real travel climbs this shape.
             int ix = 0;
             while (ix < grid) {
                 double minX = ix * cellSize;
-                double centerXFraction = (minX + cellSize / 2) / 16.0;
-                double height = SlantedLayeredGeometry.heightAt(centerXFraction, centerZFraction,
-                        corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+                double runMin = heights[ix];
+                double runMax = heights[ix];
                 int runEnd = ix + 1;
                 while (runEnd < grid) {
-                    double nextCenterXFraction = (runEnd * cellSize + cellSize / 2) / 16.0;
-                    double nextHeight = SlantedLayeredGeometry.heightAt(nextCenterXFraction, centerZFraction,
-                            corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
-                    if (nextHeight != height) {
+                    double candidate = heights[runEnd];
+                    double newMin = Math.min(runMin, candidate);
+                    double newMax = Math.max(runMax, candidate);
+                    if (newMax - newMin > MAX_MERGED_RISER_SIXTEENTHS) {
                         break;
                     }
+                    runMin = newMin;
+                    runMax = newMax;
                     runEnd++;
                 }
                 double runMaxX = runEnd * cellSize;
-                boxes.add(singleBox(minX, minZ, runMaxX, minZ + cellSize, ceiling, height));
+                double committedHeight = heights[runEnd - 1];
+                boxes.add(singleBox(minX, minZ, runMaxX, minZ + cellSize, ceiling, committedHeight));
                 ix = runEnd;
             }
         }
