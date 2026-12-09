@@ -60,7 +60,7 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * across natural terrain) -- most real cold calls still pay the full grid cost. This method
  * ({@code buildUncached}) now reduces that COLD cost itself in two ways, applied in order, each
  * verified against real measurements rather than assumed to help (see
- * {@code SlantedLayeredGeometryTest#buildBudgetStaysBoundedAcrossManyVariedConfigurations}):
+ * {@code SlantedRampShapesTest#coldCollisionBuildStaysWithinItsOwnSeparateBudget}):
  * <ol>
  *   <li>A perfectly flat configuration (all five of the center and four corners equal --
  *       unbridged ground, or four neighbors that all happen to resolve to the exact same height)
@@ -199,31 +199,52 @@ public final class SlantedRampShapes {
                 ix = runEnd;
             }
         }
-        return unionBalanced(boxes).optimize();
+        return unionBalanced(boxes).shape().optimize();
     }
 
     /**
      * MINECRAFT-626 round 5 (John, post-v0.5.4 Zippy join hang): folding the row-merged boxes
      * into the result one at a time left-to-right ({@code shape = joinUnoptimized(shape, next,
      * OR)} repeated) was the actual dominant cost {@link #buildUncached} paid, confirmed by a
-     * real microbenchmark ({@code SlantedLayeredGeometryTest#sequentialFoldCostGrowsFasterThanBalancedTreeReduction})
-     * that timed both strategies across increasing box counts: each fold step joins the NEXT
-     * single box against an accumulator whose own boundary complexity keeps growing (it already
-     * holds every box merged so far), so {@code Shapes.joinUnoptimized}'s own per-call cost grows
-     * with how many boxes came before it -- a left-to-right fold of {@code n} boxes pays that
-     * growing cost {@code n} times, which measured as roughly quadratic in {@code n}, not linear.
-     * Combining the SAME boxes with the SAME {@code BooleanOp.OR} (a commutative, associative
-     * operation, so the grouping cannot change the result) as a balanced binary tree instead --
-     * pairing up same-sized neighbors each round instead of growing one ever-larger accumulator --
-     * keeps every join's two operands close in complexity, which the same microbenchmark measured
-     * as the dominant fix for this round's real cold-build cost (see that method's own class doc
-     * for the measured before/after numbers).
+     * real one-off benchmark (timed both strategies across increasing box counts; not kept as a
+     * permanent test since it measured wall-clock time, see round 7's note below for why):
+     * each fold step joins the NEXT single box against an accumulator whose own boundary
+     * complexity keeps growing (it already holds every box merged so far), so {@code
+     * Shapes.joinUnoptimized}'s own per-call cost grows with how many boxes came before it -- a
+     * left-to-right fold of {@code n} boxes pays that growing cost {@code n} times, which
+     * measured as roughly quadratic in {@code n}, not linear. Combining the SAME boxes with the
+     * SAME {@code BooleanOp.OR} (a commutative, associative operation, so the grouping cannot
+     * change the result) as a balanced binary tree instead -- pairing up same-sized neighbors
+     * each round instead of growing one ever-larger accumulator -- keeps every join's two
+     * operands close in complexity, which that same one-off benchmark measured as the dominant
+     * fix for this round's real cold-build cost; {@code SlantedRampShapesTest} now enforces the
+     * actual structural property that gave that measurement, permanently (see round 7's note
+     * just below).
+     *
+     * <p>MINECRAFT-626 round 7 (Wroosbit review on PR #12: a wall-clock bound is flaky and does
+     * not deterministically prove the algorithmic property actually fixed): the balanced tree and
+     * the left-to-right fold it replaced perform the exact SAME number of {@code
+     * Shapes.joinUnoptimized} calls for {@code n} boxes -- {@code n-1}, either way -- so a call
+     * COUNT cannot distinguish them; what actually differs, and what avoids the growing-
+     * accumulator cost described above, is the SHAPE of the reduction: a left-to-right fold has
+     * one long chain of depth {@code n-1} (each join's left operand is everything merged so far),
+     * while pairing same-sized neighbors level by level gives a tree of depth {@code
+     * ceil(log2(n))}. {@code rounds} below is exactly that depth -- the number of times the outer
+     * {@code while} loop body below runs, i.e. how many sequential LEVELS of joins this reduction
+     * needs before one shape remains -- returned (not just measured) so a test can assert it
+     * stays logarithmic without timing anything. Package-private, not {@code private}, so {@code
+     * SlantedRampShapesTest} can call this exact method directly with synthetic box lists instead
+     * of only observing it indirectly through {@link #build}.
      */
-    private static VoxelShape unionBalanced(List<VoxelShape> boxes) {
+    record UnionResult(VoxelShape shape, int rounds) {
+    }
+
+    static UnionResult unionBalanced(List<VoxelShape> boxes) {
         if (boxes.isEmpty()) {
-            return Shapes.empty();
+            return new UnionResult(Shapes.empty(), 0);
         }
         List<VoxelShape> level = boxes;
+        int rounds = 0;
         while (level.size() > 1) {
             List<VoxelShape> next = new ArrayList<>((level.size() + 1) / 2);
             for (int i = 0; i < level.size(); i += 2) {
@@ -234,8 +255,9 @@ public final class SlantedRampShapes {
                 }
             }
             level = next;
+            rounds++;
         }
-        return level.get(0);
+        return new UnionResult(level.get(0), rounds);
     }
 
     private static VoxelShape singleBox(double minX, double minZ, double maxX, double maxZ, boolean ceiling, double height) {

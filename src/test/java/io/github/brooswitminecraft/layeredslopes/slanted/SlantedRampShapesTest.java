@@ -1,12 +1,18 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 import io.github.brooswitminecraft.layeredslopes.Anchor;
 
@@ -30,6 +36,15 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * cold collision build regressing from the balanced-tree union back toward a left-to-right fold)
  * has real varied inputs to regress against, not a handful of repeats the existing {@link
  * SlantedRampShapes#build} cache would quietly absorb.
+ *
+ * <p>MINECRAFT-626 round 7 (Wroosbit review on PR #12 @ 899e6c0: a {@code System.nanoTime}
+ * threshold is flaky across machines/JIT warmup and does not deterministically prove the
+ * ALGORITHMIC property actually fixed): {@link #lightOcclusionShapeReturnsExactlyOneBoxForAnyInput}
+ * and {@link #unionBalancedReductionDepthGrowsLogarithmicallyNotLinearly} below assert the actual
+ * structural claims this round's two fixes make -- box count and reduction-tree depth -- with no
+ * wall clock involved; they are the REQUIRED enforcement. The two wall-clock tests above are kept
+ * alongside them as a real-world cross-check (they still demonstrably catch the same regressions,
+ * see their own doc), not as a substitute.
  */
 class SlantedRampShapesTest {
 
@@ -144,5 +159,71 @@ class SlantedRampShapesTest {
                         + avgMillisPerCall + "ms/call, budget is 65ms/call -- a left-to-right"
                         + " sequential fold (round 5's prior approach, see unionBalanced's own"
                         + " doc) measures well above this on the same inputs");
+    }
+
+    /**
+     * The actual structural claim for the lighting path: {@link SlantedRampShapes#lightOcclusionShape}
+     * must return a shape built from a SINGLE box, not a many-box grid union, regardless of how
+     * uneven the input configuration is. {@link VoxelShape#toAabbs()} exposes the shape's own
+     * constituent boxes directly -- if the expensive grid-construction path were ever
+     * accidentally reintroduced here, this would observe many boxes (up to {@link
+     * SlantedRampShapes#HIGH_GRID}{@code ^2}, before row-merging) instead of exactly one, for any
+     * input where that path would actually branch into the grid (anything with nonzero spread).
+     * Deterministic, no timing: this either holds structurally or it does not.
+     */
+    @Test
+    void lightOcclusionShapeReturnsExactlyOneBoxForAnyInput() {
+        int count = 500;
+        double[] ownHeights = new double[count];
+        CornerHeights.ResolvedCorners[] corners = variedCorners(count, ownHeights);
+        assertTrue(distinctCount(corners, ownHeights) > count / 2,
+                "test input generator must produce genuinely varied tuples, not a short-period repeat");
+
+        for (int i = 0; i < count; i++) {
+            for (Anchor anchor : Anchor.values()) {
+                VoxelShape shape = SlantedRampShapes.lightOcclusionShape(anchor, corners[i], ownHeights[i]);
+                assertEquals(1, shape.toAabbs().size(),
+                        "lightOcclusionShape must be a single box regardless of corner configuration"
+                                + " -- got " + shape.toAabbs().size() + " boxes for anchor=" + anchor
+                                + " corners=" + corners[i] + " ownHeight=" + ownHeights[i]
+                                + "; this is the exact shape of a regression back into grid construction");
+            }
+        }
+    }
+
+    /**
+     * The actual structural claim for the collision cold-build fix: {@link
+     * SlantedRampShapes#unionBalanced}'s reduction has {@code ceil(log2(n))} depth for {@code n}
+     * boxes, not {@code n-1} -- the real property that avoids the left-to-right fold's growing-
+     * accumulator cost (both strategies perform the same {@code n-1} total {@code
+     * Shapes.joinUnoptimized} calls, so a call COUNT alone cannot tell them apart; see {@link
+     * SlantedRampShapes#unionBalanced}'s own doc). This calls {@code unionBalanced} directly --
+     * the exact method {@link SlantedRampShapes#build} uses, not a reimplementation -- with
+     * synthetic box lists of increasing size, and asserts the returned round count is EXACTLY
+     * {@code ceil(log2(n))} for each size, which a left-to-right fold could never produce once
+     * {@code n > 2} (it would report {@code n-1} rounds instead, since there the loop in that
+     * alternative shape never processes more than one pair per level). Deterministic, no timing.
+     */
+    @Test
+    void unionBalancedReductionDepthGrowsLogarithmicallyNotLinearly() {
+        int[] boxCounts = {1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 64, 128, 256};
+        for (int n : boxCounts) {
+            List<VoxelShape> boxes = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                boxes.add(Block.box(0, 0, 0, 1, 1, 1));
+            }
+            SlantedRampShapes.UnionResult result = SlantedRampShapes.unionBalanced(boxes);
+            int expectedRounds = n <= 1 ? 0 : (int) Math.ceil(Math.log(n) / Math.log(2));
+            assertEquals(expectedRounds, result.rounds(),
+                    "unionBalanced reduction depth for n=" + n + " boxes must be ceil(log2(n))="
+                            + expectedRounds + ", not " + result.rounds() + " -- a left-to-right"
+                            + " sequential fold would need n-1=" + (n - 1) + " rounds instead");
+            if (n > 3) {
+                assertTrue(result.rounds() < n - 1,
+                        "for n=" + n + " boxes, a balanced tree's depth must be strictly less than"
+                                + " a sequential fold's n-1=" + (n - 1) + " rounds, but measured "
+                                + result.rounds());
+            }
+        }
     }
 }
