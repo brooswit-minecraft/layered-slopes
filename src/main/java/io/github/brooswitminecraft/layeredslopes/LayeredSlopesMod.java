@@ -15,11 +15,14 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedRampShapes;
 import io.github.brooswitminecraft.layeredslopes.slanted.SlantedSlopesConfig;
 
 /**
@@ -166,7 +169,30 @@ public class LayeredSlopesMod {
         modEventBus.addListener(SlantedSlopesConfig::onLoad);
         modEventBus.addListener(SlantedSlopesConfig::onReload);
         modEventBus.addListener(SlantedSlopesConfig::onUnload);
+        // MINECRAFT-626 round 11 (John: "targeted client-tick instrumentation that separates
+        // movement clipping from packet/tick batching"): on the GAME bus (NeoForge.EVENT_BUS),
+        // not the mod bus -- ServerTickEvent is fired there, once per server tick, regardless of
+        // which mod is listening. See SlantedRampShapes#drainColdBuildNanosThisTick's own doc.
+        NeoForge.EVENT_BUS.addListener(this::logSlowColdBuildTicks);
         LOGGER.info("Layered Slopes loaded");
+    }
+
+    /**
+     * See {@link SlantedRampShapes#drainColdBuildNanosThisTick}'s own doc. Logged only when the
+     * drained total is large enough to plausibly explain a tick running over its ~50ms budget --
+     * a nonzero-but-small total (a couple of cache misses, normal even on unmodified terrain) is
+     * not itself noteworthy and would just add log noise every tick near any slanted block.
+     */
+    private static final long SLOW_TICK_LOG_THRESHOLD_NANOS = 20_000_000L; // 20ms
+
+    private void logSlowColdBuildTicks(ServerTickEvent.Post event) {
+        long coldBuildNanos = SlantedRampShapes.drainColdBuildNanosThisTick();
+        if (coldBuildNanos >= SLOW_TICK_LOG_THRESHOLD_NANOS) {
+            LOGGER.warn("Layered Slopes: {} ms of this server tick went into cold (cache-miss) "
+                    + "slanted collision-shape builds -- if this tick also ran over its ~50ms "
+                    + "budget, that's a real candidate cause, not packet/network batching",
+                    coldBuildNanos / 1_000_000.0);
+        }
     }
 
     private void addCreative(BuildCreativeModeTabContentsEvent event) {

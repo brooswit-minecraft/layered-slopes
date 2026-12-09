@@ -3,6 +3,7 @@ package io.github.brooswitminecraft.layeredslopes.slanted;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -121,11 +122,50 @@ public final class SlantedRampShapes {
     private record ShapeKey(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
     }
 
+    /**
+     * MINECRAFT-626 round 11 (John, v0.5.6 Zippy "W-only" data -- a crest-area movement stutter,
+     * plus the whole capture running ~3x slower in wall time than its own tick count, position
+     * updates arriving batched): asked for "targeted client-tick instrumentation that separates
+     * movement clipping from packet/tick batching" as an alternative to a fix, if the two effects
+     * can't be cleanly separated by pure analysis alone. {@link CollisionStepHeightTest} already
+     * rules out movement-clipping (the box decomposition's own adjacent-step heights are nowhere
+     * near vanilla's 0.6-block auto-step threshold, for every corner configuration tried); this
+     * counter is the other half -- a direct, live measurement of how much real CPU time this
+     * class's own COLD (cache-miss) builds consume within the CURRENT server tick, which {@link
+     * LayeredSlopesMod} drains and logs once per tick if it's large enough to plausibly explain a
+     * tick running over budget. {@link #build}'s own round-4 cache means this is near-zero for
+     * terrain already visited (repeat hits are cheap); it only grows when a tick's work touches
+     * BLOCKS whose corner configuration has never been resolved before -- exactly what a moving
+     * entity's collision sweep does continuously while advancing across not-yet-visited terrain,
+     * and exactly the scenario {@code SlantedRampShapesTest#coldCollisionBuildStaysWithinItsOwnSeparateBudget}
+     * already measures the PER-CALL cost of (consistently tens of milliseconds per cold call,
+     * unchanged since round 7) -- a handful of such calls within one 50ms tick budget is already
+     * enough to blow it. This makes that multiplication VISIBLE on a live server, in real time,
+     * rather than left as an inference from a static per-call benchmark.
+     */
+    private static final AtomicLong COLD_BUILD_NANOS_THIS_TICK = new AtomicLong();
+
+    /**
+     * Drains (reads, then resets to zero) the accumulated cold-build time for the tick just
+     * finished. Package-private is NOT enough here -- {@link LayeredSlopesMod} (a different
+     * package) is the one real caller, once per tick -- so this is public, but intentionally
+     * undocumented as part of this class's stable API: it exists for {@link LayeredSlopesMod}'s
+     * tick-end diagnostic alone, not as something a consumer mod should read.
+     */
+    public static long drainColdBuildNanosThisTick() {
+        return COLD_BUILD_NANOS_THIS_TICK.getAndSet(0L);
+    }
+
     /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
     public static VoxelShape build(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
         ShapeKey key = new ShapeKey(anchor, corners, ownHeight);
         try {
-            return CACHE.get(key, () -> buildUncached(anchor, corners, ownHeight));
+            return CACHE.get(key, () -> {
+                long start = System.nanoTime();
+                VoxelShape shape = buildUncached(anchor, corners, ownHeight);
+                COLD_BUILD_NANOS_THIS_TICK.addAndGet(System.nanoTime() - start);
+                return shape;
+            });
         } catch (ExecutionException e) {
             throw new IllegalStateException("failed to build slanted ramp shape for " + key, e.getCause());
         }
