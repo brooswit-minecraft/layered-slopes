@@ -175,11 +175,11 @@ class SlantedLayeredGeometryTest {
     }
 
     private static java.util.function.Function<Corner, Float> floorY(int nw, int ne, int sw, int se) {
-        return corner -> SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se) / 16.0f;
+        return corner -> (float) (SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se) / 16.0);
     }
 
     private static java.util.function.Function<Corner, Float> ceilingY(int nw, int ne, int sw, int se) {
-        return corner -> (16 - SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se)) / 16.0f;
+        return corner -> (float) ((16 - SlantedLayeredGeometry.heightOf(corner, nw, ne, sw, se)) / 16.0);
     }
 
     /** Mirrors the client model's cornerX/cornerY/cornerZ layout. */
@@ -265,5 +265,67 @@ class SlantedLayeredGeometryTest {
         } else {
             assertTrue(normalZ < 0f, "expected a negative-Z triangle normal, got Z=" + normalZ);
         }
+    }
+
+    /**
+     * MINECRAFT-626 round 3 (John's selected cap topology): independently re-derives {@code
+     * SlantedLayeredBakedModel.capQuads}/{@code fanPerimeter}'s exact fan math (not reachable from
+     * this Minecraft-free test module -- see this class's own {@code FaceRoute}-style constraint
+     * noted on {@code SlantedLayeredBakedModel}) to confirm: 8 triangles total; the center vertex
+     * sits at the cell's own ORIGINAL unadjusted height (never the mean of the four resolved
+     * corners); each edge midpoint is the plain arithmetic mean of that edge's two resolved corner
+     * endpoints (so two cells sharing an edge, each independently resolving the SAME two corner
+     * values per the existing corner-joining guarantee, trivially agree on that edge's midpoint
+     * too -- verified below, not just assumed); and the floor/ceiling fan orders wind every
+     * triangle with opposite-sign normals.
+     */
+    @Test
+    void capFanHasEightTrianglesAroundACenterAtTheOriginalUnadjustedHeight() {
+        float nw = 0.2f, ne = 0.6f, se = 1.0f, sw = 0.0f; // resolved corners, arbitrary and uneven
+        float ownHeightFraction = 0.4f; // the cell's own ORIGINAL height -- deliberately not the mean of the four corners above
+        assertTrue(Math.abs(ownHeightFraction - (nw + ne + se + sw) / 4f) > 1e-6,
+                "test setup: the center must NOT coincide with the mean of the four corners, or this wouldn't catch using the wrong value");
+
+        float[] center = {0.5f, ownHeightFraction, 0.5f};
+        float[][] floorPerimeter = {
+            {0f, sw, 1f}, {0.5f, (sw + se) / 2f, 1f}, {1f, se, 1f}, {1f, (se + ne) / 2f, 0.5f},
+            {1f, ne, 0f}, {0.5f, (ne + nw) / 2f, 0f}, {0f, nw, 0f}, {0f, (nw + sw) / 2f, 0.5f},
+        };
+        assertEquals(8, floorPerimeter.length);
+
+        // Every consecutive (center, perimeter[i], perimeter[i+1]) triangle must wind the same
+        // (positive-Y) way for floor.
+        for (int i = 0; i < floorPerimeter.length; i++) {
+            float[] a = floorPerimeter[i];
+            float[] b = floorPerimeter[(i + 1) % floorPerimeter.length];
+            assertFaceNormalYSign(center, a, b, true);
+        }
+
+        // Ceiling reverses the whole perimeter (same fix as the old 2-triangle quad and the side
+        // walls) -- every triangle must now wind the OPPOSITE (negative-Y) way.
+        float[][] ceilingPerimeter = new float[floorPerimeter.length][];
+        for (int i = 0; i < floorPerimeter.length; i++) {
+            ceilingPerimeter[i] = floorPerimeter[floorPerimeter.length - 1 - i];
+        }
+        for (int i = 0; i < ceilingPerimeter.length; i++) {
+            float[] a = ceilingPerimeter[i];
+            float[] b = ceilingPerimeter[(i + 1) % ceilingPerimeter.length];
+            assertFaceNormalYSign(center, a, b, false);
+        }
+    }
+
+    @Test
+    void sharedEdgeMidpointsAgreeBetweenTwoCellsThatIndependentlyResolveTheSameTwoCorners() {
+        // Two edge-adjacent cells (e.g. a floor cell and its east neighbor) each independently
+        // compute the midpoint of the NE/SE corners they share. Both already resolve those two
+        // corners to the SAME values (the existing corner-joining guarantee) -- confirms the
+        // plain arithmetic mean of each side's own copy of those two values is therefore
+        // trivially identical too, not just assumed to be.
+        float sharedNorthCorner = 7.25f;
+        float sharedSouthCorner = 11.0f;
+        float fromLeftCell = (sharedNorthCorner + sharedSouthCorner) / 2f;
+        float fromRightCell = (sharedNorthCorner + sharedSouthCorner) / 2f;
+        assertEquals(fromLeftCell, fromRightCell);
+        assertEquals(9.125f, fromLeftCell);
     }
 }

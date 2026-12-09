@@ -1,11 +1,11 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
-import java.util.OptionalInt;
+import java.util.OptionalDouble;
 
 import io.github.brooswitminecraft.layeredslopes.LayerMath;
 
 /**
- * Pure arithmetic for a shared corner height between two layered cells anchored the same way
+ * Pure arithmetic for a shared corner height between touching layered cells anchored the same way
  * (both floor, or both ceiling), free of Minecraft types so it can be unit tested without
  * bootstrapping the game (same reason {@link LayerMath} is kept Minecraft-free). Heights are in
  * sixteenths of a block, matching {@code LayeredBlock.LAYERS}.
@@ -15,15 +15,25 @@ import io.github.brooswitminecraft.layeredslopes.LayerMath;
  * since this arithmetic was already anchor-agnostic (it only ever reasons about already-resolved
  * eligibility/height pairs a caller supplies, see {@link CornerHeights}).
  *
- * <p>A corner is shared by up to four touching cells (two at a straight
- * edge, four at an interior junction). Each cell is either "eligible" --
- * an instance of the companion block anchored the way the caller asked
- * about, with a known layer height -- or not. An ineligible cell never
- * contributes a height: that covers the OTHER anchor, non-companion
- * blocks (including ordinary full blocks), air/fluid gaps, and anything
- * else the caller didn't resolve to a real height. Everything here only
- * ever reasons about the already-resolved booleans/heights a caller
- * supplies; it never touches a world, so it can never force a chunk load.
+ * <p>MINECRAFT-626 round 3 (John, acceptance updates): a corner's shared height now follows a
+ * three-tier precedence rule, not a plain average of whatever happens to be eligible:
+ * <ol>
+ *   <li>{@link Kind#FULL} wins outright: if ANY of the four touching cells is a solid, non-empty,
+ *       non-layered block, every layered participant at this corner resolves to full height
+ *       (16 sixteenths, in each participant's own local frame) -- this wins even when another
+ *       touching cell is {@link Kind#EMPTY} (John: "FULL wins when the same corner also touches
+ *       empty space").</li>
+ *   <li>Else {@link Kind#EMPTY} wins: if ANY touching cell is empty (air), every layered
+ *       participant resolves to zero height (0 sixteenths, local).</li>
+ *   <li>Else (every touching cell is {@link Kind#LAYERED}, or {@link Kind#NEUTRAL} --see that
+ *       constant's own doc): the ordinary equal-weight arithmetic mean of the LAYERED
+ *       participants' heights, unrounded (see {@link #junctionHeight}).</li>
+ * </ol>
+ * A cell is either FULL, EMPTY, LAYERED (an instance of the companion block, anchored the way the
+ * caller asked about, with a known height), or NEUTRAL (anything else this caller chooses not to
+ * classify as FULL/EMPTY/LAYERED -- see {@link Kind#NEUTRAL}'s own doc for why that category still
+ * exists and what it preserves). Everything here only ever reasons about the already-classified
+ * cells a caller supplies; it never touches a world, so it can never force a chunk load.
  */
 public final class SharedCornerMath {
     private SharedCornerMath() {}
@@ -35,150 +45,186 @@ public final class SharedCornerMath {
      */
     public static final int MAX_BRIDGE_DELTA = 8;
 
+    /** A cell's full-height override value, in sixteenths (always valid in any participant's own [0,16] local frame). */
+    private static final double FULL_HEIGHT = 16.0;
+    /** A cell's zero-height override value, in sixteenths. */
+    private static final double ZERO_HEIGHT = 0.0;
+
+    /** What kind of cell touches this corner. */
+    public enum Kind { LAYERED, FULL, EMPTY, NEUTRAL }
+
     /**
-     * One cell's contribution to a shared corner. {@code height} is sixteenths, normally a raw
-     * {@code LayeredBlock.LAYERS} value (always {@code [MIN_LAYERS, MAX_LAYERS]}) -- but
-     * MINECRAFT-626 also feeds this a neighbor's height SHIFTED by a whole block (+/-16) when
-     * {@link CornerHeights} found the actual bridging neighbor one world Y away (a natural
-     * terrain step), re-expressed in the calling cell's own Y frame so the two remain directly
+     * One cell's contribution to a shared corner.
+     *
+     * <p>For {@link Kind#LAYERED}: {@code height} is sixteenths, normally a raw {@code
+     * LayeredBlock.LAYERS} value (always {@code [MIN_LAYERS, MAX_LAYERS]}) -- but MINECRAFT-626
+     * also feeds this a neighbor's height SHIFTED by a whole block (+/-16) when {@link
+     * CornerHeights} found the actual bridging neighbor one world Y away (a natural terrain
+     * step), re-expressed in the calling cell's own Y frame so the two remain directly
      * comparable. {@code windowLow} is that same cell's own renderable {@code [0,16]} local span,
      * re-expressed in the calling frame as {@code [windowLow, windowLow + 16]} (0 for the calling
      * cell itself and for a same-Y neighbor) -- kept alongside the already-shifted {@code height}
-     * (rather than folding the shift in and discarding it) because {@link #junctionHeight}/{@link
-     * #edgeMidpoint} need to know each participant's own valid window, not just the shared
-     * candidate value. {@code height} and {@code windowLow} always shift by the exact SAME signed
-     * amount (both {@code +dy*16} for a floor neighbor, both {@code -dy*16} for a ceiling one --
-     * see {@link CornerHeights#resolve(LayeredBlock, BlockState, Anchor, int)} for the derivation
-     * of why the sign depends on the anchor, and why {@code windowLow} is NOT simply {@code dy*16}
-     * unconditionally despite describing a physical block position that itself doesn't depend on
-     * anchor -- it's the same {@code s*height} transform applied to two different base
-     * quantities, and the two must move together). This record stays anchor-agnostic (per the
-     * class doc): the caller, which DOES know the anchor, passes both pieces already correctly
-     * signed rather than this record deriving one from the other. The validated {@code height}
-     * range below is widened accordingly (one block of shift, plus {@link #MAX_BRIDGE_DELTA}'s
-     * own margin) -- still a sanity bound against genuine nonsense, not the tight {@code
-     * [MIN_LAYERS, MAX_LAYERS]} invariant a same-Y value always satisfies.
+     * (rather than folding the shift in and discarding it) because {@link #junctionHeight} needs
+     * to know each LAYERED participant's own valid window, not just the shared candidate value.
+     * {@code height} and {@code windowLow} always shift by the exact SAME signed amount (both
+     * {@code +dy*16} for a floor neighbor, both {@code -dy*16} for a ceiling one -- see {@link
+     * CornerHeights#resolve(LayeredBlock, BlockState, Anchor, int)} for the derivation of why the
+     * sign depends on the anchor). The validated {@code height} range below is widened
+     * accordingly (one block of shift, plus {@link #MAX_BRIDGE_DELTA}'s own margin) -- still a
+     * sanity bound against genuine nonsense, not the tight {@code [MIN_LAYERS, MAX_LAYERS]}
+     * invariant a same-Y value always satisfies. {@code height}/{@code windowLow} are meaningless
+     * (and ignored) for every other {@link Kind}.
      */
-    public record Cell(boolean eligible, int height, int windowLow) {
-        public static final Cell INELIGIBLE = new Cell(false, 0, 0);
+    public record Cell(Kind kind, int height, int windowLow) {
+        /**
+         * A cell this caller deliberately does not classify as FULL, EMPTY, or LAYERED --
+         * preserved as its own category (distinct from {@link #FULL_BLOCK}/{@link #EMPTY_SPACE})
+         * so it NEVER triggers either override, exactly like every pre-round-3 "ineligible" cell
+         * in this suite's existing coverage (a different material under the OLD exact-block-match
+         * eligibility rule, a mismatched anchor, or any other caller-specific reason to exclude a
+         * cell from this corner's resolution without asserting it is a solid full block or empty
+         * air). Round 3's three-tier override rule is additive to, not a reinterpretation of,
+         * every pre-existing scenario this constant already covered.
+         */
+        public static final Cell NEUTRAL = new Cell(Kind.NEUTRAL, 0, 0);
+        /** @deprecated kept as an alias for {@link #NEUTRAL} -- pre-round-3 call sites and tests used this name. */
+        @Deprecated
+        public static final Cell INELIGIBLE = NEUTRAL;
+        /** A solid, non-empty, non-layered block -- wins the corner outright (see class doc). */
+        public static final Cell FULL_BLOCK = new Cell(Kind.FULL, 0, 0);
+        /** Empty (air) -- wins the corner unless a {@link #FULL_BLOCK} is also present (see class doc). */
+        public static final Cell EMPTY_SPACE = new Cell(Kind.EMPTY, 0, 0);
+
         private static final int SHIFTED_BOUND = 16 + MAX_BRIDGE_DELTA;
 
         public Cell {
-            if (eligible && (height < LayerMath.MIN_LAYERS - SHIFTED_BOUND || height > LayerMath.MAX_LAYERS + SHIFTED_BOUND)) {
+            if (kind == Kind.LAYERED && (height < LayerMath.MIN_LAYERS - SHIFTED_BOUND || height > LayerMath.MAX_LAYERS + SHIFTED_BOUND)) {
                 throw new IllegalArgumentException("eligible height out of range: " + height);
             }
         }
 
-        /** A same-Y ({@code windowLow == 0}) eligible cell -- the common case: the calling cell itself, or a same-Y neighbor. */
+        public boolean eligible() {
+            return kind == Kind.LAYERED;
+        }
+
+        /** A same-Y ({@code windowLow == 0}) LAYERED cell -- the common case: the calling cell itself, or a same-Y neighbor. */
         public static Cell of(int height) {
-            return new Cell(true, height, 0);
+            return new Cell(Kind.LAYERED, height, 0);
         }
 
         /**
-         * An eligible cell whose own valid local window, re-expressed in the calling frame, is
+         * A LAYERED cell whose own valid local window, re-expressed in the calling frame, is
          * {@code [windowLow, windowLow + 16]}, with {@code height} already shifted into the
          * calling frame too -- by the SAME signed amount as {@code windowLow} (see the class doc
          * for why that sign depends on the anchor, so neither value can be derived from the other
          * here without the caller's anchor knowledge).
          */
         public static Cell of(int height, int windowLow) {
-            return new Cell(true, height, windowLow);
+            return new Cell(Kind.LAYERED, height, windowLow);
         }
 
         /** This cell's own valid local window, re-expressed in the calling frame: {@code [windowLow, windowLow + 16]}. */
-        boolean isRepresentable(int candidate) {
+        boolean isRepresentable(double candidate) {
             return candidate >= windowLow && candidate <= windowLow + 16;
         }
     }
 
     /**
-     * Deterministic shared height at a straight two-cell edge: the
-     * midpoint of both heights, rounded to the nearest sixteenth. Empty
-     * (meaning: do not bridge, each side keeps its own stock profile) when
-     * either side is ineligible, the jump between them is an actual cliff
-     * rather than a slope, or (MINECRAFT-626, cross-Y) the candidate isn't
-     * actually representable by one or both cells' own local geometry (see
-     * {@link #junctionHeight}'s doc for why this can't just clamp instead).
+     * Deterministic shared height at a straight two-cell edge -- the three-tier rule applied to
+     * just the two edge-adjacent cells (see {@link #junctionHeight} for the full four-cell
+     * version and the rule itself; this is the degenerate two-slot case, kept for callers that
+     * only ever have an edge, not a full junction, to resolve).
      */
-    public static OptionalInt edgeMidpoint(Cell a, Cell b) {
-        if (!a.eligible() || !b.eligible()) {
-            return OptionalInt.empty();
-        }
-        if (Math.abs(a.height() - b.height()) > MAX_BRIDGE_DELTA) {
-            return OptionalInt.empty();
-        }
-        int candidate = Math.round((a.height() + b.height()) / 2.0f);
-        if (!a.isRepresentable(candidate) || !b.isRepresentable(candidate)) {
-            return OptionalInt.empty();
-        }
-        return OptionalInt.of(candidate);
+    public static OptionalDouble edgeMidpoint(Cell a, Cell b) {
+        return resolve(new Cell[] {a, b});
     }
 
     /**
-     * Deterministic shared height at a four-way junction (the corner
-     * touching this cell and its two edge neighbors and one diagonal
-     * neighbor), derived from whichever of the four are eligible --
-     * exactly the cells that "touch" this corner, order-independent, so
-     * every one of the (up to four) participants that calls this with the
-     * same four inputs agrees on the same result.
+     * Deterministic shared height at a four-way junction (the corner touching this cell and its
+     * two edge neighbors and one diagonal neighbor) -- see the class doc for the full three-tier
+     * precedence rule. {@code nw}/{@code ne}/{@code sw}/{@code se} name positions in the 2x2 grid
+     * local to THIS corner (not necessarily this cell's own compass corner -- see {@link
+     * CornerHeights#sample}'s four call sites, which each rotate a different real cell into each
+     * slot). {@code (nw,se)} and {@code (ne,sw)} are this junction's two diagonal pairs; the other
+     * four cell pairings are edge-adjacent. Order-independent (iterating the four slots in any
+     * order can never change which tier wins or what the LAYERED-only mean comes out to, since
+     * integer addition is exactly commutative/associative) -- every one of the (up to four) real
+     * participants that calls this with the same four (rotated) inputs agrees on the same result.
      *
-     * <p>{@code nw}/{@code ne}/{@code sw}/{@code se} name positions in the 2x2 grid local to
-     * THIS corner (not necessarily this cell's own compass corner -- see
-     * {@link CornerHeights#sample}'s four call sites, which each rotate a different real cell
-     * into each slot). {@code (nw,se)} and {@code (ne,sw)} are this junction's two diagonal
-     * pairs; the other four cell pairings are edge-adjacent.
+     * <p>Within the LAYERED-only mean tier: fewer than two LAYERED cells means there is no real
+     * partner to smooth with here -- including the "isolated layer" case, where a lone LAYERED
+     * cell has only {@link Kind#NEUTRAL} neighbors at this corner -- so this returns empty
+     * (preserve stock profile) rather than inventing a slope from one sample. Exactly two LAYERED
+     * cells that are diagonal to EACH OTHER (not edge-adjacent) DO bridge to one identical vertex
+     * height, the same averaging as any other 2-LAYERED junction -- per John's MINECRAFT-626
+     * acceptance requirement ("a pair that touches only diagonally when the other two cells are
+     * absent" must resolve one identical vertex height); the two cells still only meet at this
+     * single corner point, but the vertex they share must now agree rather than fork into two
+     * different heights.
      *
-     * <p>Fewer than two eligible, mutually-bridgeable cells means there is
-     * no real partner to smooth with here -- including the "isolated
-     * layer" case, where a lone eligible cell has no eligible neighbor at
-     * this corner -- so this returns empty (preserve stock profile)
-     * rather than inventing a slope from one sample.
+     * <p>MINECRAFT-626 round 2 (Wroosbit review on PR #9): a LAYERED candidate average is not
+     * automatically representable by every LAYERED participant just because it's within {@link
+     * #MAX_BRIDGE_DELTA} of all of them -- each cell can only ever render/collide within its OWN
+     * local {@code [0,16]} span (re-expressed in the calling frame as {@code
+     * [windowLow, windowLow+16]}). Clamping a value that falls outside one participant's window to
+     * the nearest in-range value would silently substitute a DIFFERENT value for that one cell
+     * while every other participant keeps the true shared value. So instead: the candidate
+     * bridges only if it is simultaneously representable by EVERY LAYERED participant's own
+     * window; otherwise this returns empty.
      *
-     * <p>Exactly two eligible cells that are diagonal to EACH OTHER (not edge-adjacent) DO
-     * bridge to one identical vertex height, the same averaging as any other 2-eligible
-     * junction -- per John's MINECRAFT-626 acceptance requirement: "At a grid vertex, eligible
-     * layered blocks that touch that point should resolve one identical vertex height, including
-     * a pair that touches only diagonally when the other two cells are absent." This reverses the
-     * MINECRAFT-621 review's original "diagonal-only 4/12 layers currently average to 8 across
-     * air" carve-out; the two cells still only meet at this single corner point, but the vertex
-     * they share must now agree rather than fork into two different heights.
-     *
-     * <p>MINECRAFT-626 (Wroosbit review on PR #9): cross-Y participants (any eligible cell with a
-     * nonzero {@link Cell#windowLow}) make the candidate average NOT automatically representable
-     * by every participant just because it's within {@link #MAX_BRIDGE_DELTA} of all of them --
-     * each cell can only ever render/collide within its OWN local {@code [0,16]} span (re-expressed
-     * in the calling frame as {@code [windowLow, windowLow+16]}). Clamping a value that falls
-     * outside one participant's window to the nearest in-range value would silently substitute a
-     * DIFFERENT value for that one cell while every other participant keeps the true shared value
-     * -- the exact 1/16-block mismatch the review caught. So instead: the candidate bridges only
-     * if it is simultaneously representable by EVERY eligible participant's own window; otherwise
-     * this returns empty (unbridged -- every participant falls back to its own flat height)
-     * rather than ever substituting a non-matching value for just one side.
+     * <p>MINECRAFT-626 round 3 (John): the mean itself is now the EXACT equal-weight arithmetic
+     * mean (a {@code double}, via a single division of an exactly-accumulated integer sum by an
+     * exactly-known integer count), never rounded to the nearest sixteenth -- four participants at
+     * heights 4, 8, 11, and 14 must resolve to exactly 9.25, not 9. Every one of the (up to four)
+     * real participants computes this SAME division (same two integer operands, order-independent
+     * integer sum), so by IEEE 754's determinism guarantee (same inputs, same floating-point
+     * operation, always the same output) every participant's own call to this method, however it
+     * rotates the four slots, produces a bit-identical {@code double}.
      */
-    public static OptionalInt junctionHeight(Cell nw, Cell ne, Cell sw, Cell se) {
-        Cell[] cells = {nw, ne, sw, se};
+    public static OptionalDouble junctionHeight(Cell nw, Cell ne, Cell sw, Cell se) {
+        return resolve(new Cell[] {nw, ne, sw, se});
+    }
+
+    private static OptionalDouble resolve(Cell[] cells) {
+        boolean anyFull = false;
+        boolean anyEmpty = false;
         int count = 0;
         int sum = 0;
-        int min = Integer.MAX_VALUE;
-        int max = Integer.MIN_VALUE;
         for (Cell cell : cells) {
-            if (!cell.eligible()) {
-                continue;
+            switch (cell.kind()) {
+                case FULL -> anyFull = true;
+                case EMPTY -> anyEmpty = true;
+                case LAYERED -> {
+                    count++;
+                    sum += cell.height();
+                }
+                case NEUTRAL -> {
+                    // Contributes nothing to either an override or the mean.
+                }
             }
-            count++;
-            sum += cell.height();
-            min = Math.min(min, cell.height());
-            max = Math.max(max, cell.height());
         }
-        if (count < 2 || (max - min) > MAX_BRIDGE_DELTA) {
-            return OptionalInt.empty();
+        // FULL wins outright, even over a simultaneous EMPTY (John: "FULL wins when the same
+        // corner also touches empty space") -- checked before EMPTY, unconditionally.
+        if (anyFull) {
+            return OptionalDouble.of(FULL_HEIGHT);
         }
-        int candidate = Math.round(sum / (float) count);
+        if (anyEmpty) {
+            return OptionalDouble.of(ZERO_HEIGHT);
+        }
+        // No cliff-delta cutoff here (MINECRAFT-626 round 3): John's own worked example (4, 8, 11,
+        // 14) spans 10 sixteenths, over the OLD MAX_BRIDGE_DELTA=8 cutoff, and "with only layered
+        // neighbors, keep the exact equal-weight average" names no magnitude exception. A real
+        // cliff is now represented structurally, by a FULL/EMPTY neighbor at the corner (handled
+        // above), not by how far apart two LAYERED heights happen to be.
+        if (count < 2) {
+            return OptionalDouble.empty();
+        }
+        double candidate = sum / (double) count;
         for (Cell cell : cells) {
             if (cell.eligible() && !cell.isRepresentable(candidate)) {
-                return OptionalInt.empty();
+                return OptionalDouble.empty();
             }
         }
-        return OptionalInt.of(candidate);
+        return OptionalDouble.of(candidate);
     }
 }

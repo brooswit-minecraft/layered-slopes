@@ -52,7 +52,7 @@ public final class SlantedLayeredGeometry {
     public enum Corner { NW, NE, SE, SW }
 
     /** Which diagonal a quad with these four corner heights must always split along. */
-    public static Diagonal chooseDiagonal(int nw, int ne, int sw, int se) {
+    public static Diagonal chooseDiagonal(double nw, double ne, double sw, double se) {
         return (nw + se) <= (ne + sw) ? Diagonal.NW_SE : Diagonal.NE_SW;
     }
 
@@ -74,7 +74,7 @@ public final class SlantedLayeredGeometry {
      *
      * <p>Equivalent to {@code clockwiseVertexOrder(nw, ne, sw, se, false)}.
      */
-    public static Corner[] clockwiseVertexOrder(int nw, int ne, int sw, int se) {
+    public static Corner[] clockwiseVertexOrder(double nw, double ne, double sw, double se) {
         return clockwiseVertexOrder(nw, ne, sw, se, false);
     }
 
@@ -88,7 +88,7 @@ public final class SlantedLayeredGeometry {
      * ceiling-anchored cells sharing an edge must pick the same crease a floor pair with the same
      * heights would).
      */
-    public static Corner[] clockwiseVertexOrder(int nw, int ne, int sw, int se, boolean ceiling) {
+    public static Corner[] clockwiseVertexOrder(double nw, double ne, double sw, double se, boolean ceiling) {
         Corner[] floorOrder = chooseDiagonal(nw, ne, sw, se) == Diagonal.NW_SE
                 ? new Corner[] {Corner.NW, Corner.SW, Corner.SE, Corner.NE}
                 : new Corner[] {Corner.NE, Corner.NW, Corner.SW, Corner.SE};
@@ -111,7 +111,7 @@ public final class SlantedLayeredGeometry {
     }
 
     /** This corner's height (sixteenths) out of the four given. */
-    public static int heightOf(Corner corner, int nw, int ne, int sw, int se) {
+    public static double heightOf(Corner corner, double nw, double ne, double sw, double se) {
         return switch (corner) {
             case NW -> nw;
             case NE -> ne;
@@ -120,7 +120,7 @@ public final class SlantedLayeredGeometry {
         };
     }
 
-    public static int heightOf(Corner corner, CornerHeights.ResolvedCorners corners) {
+    public static double heightOf(Corner corner, CornerHeights.ResolvedCorners corners) {
         return heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se());
     }
 }

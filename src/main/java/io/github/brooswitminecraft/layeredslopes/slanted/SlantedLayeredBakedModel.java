@@ -178,8 +178,8 @@ public final class SlantedLayeredBakedModel extends BakedModelWrapper<BakedModel
 
     /** y in [0,1] (block-local fraction) for this corner, under {@code ceiling}'s mirrored mapping. */
     private static float cornerY(Corner corner, CornerHeights.ResolvedCorners corners, boolean ceiling) {
-        int height = SlantedLayeredGeometry.heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se());
-        return (ceiling ? (16 - height) : height) / 16.0f;
+        double height = SlantedLayeredGeometry.heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se());
+        return (float) ((ceiling ? (16 - height) : height) / 16.0);
     }
 
     private static float cornerX(Corner corner) {
@@ -247,6 +247,32 @@ public final class SlantedLayeredBakedModel extends BakedModelWrapper<BakedModel
         return matches;
     }
 
+    /**
+     * MINECRAFT-626 round 3 (John's selected face topology): the cap is no longer a single
+     * 4-corner quad (2 triangles) -- it's an 8-triangle umbrella fan around a CENTER vertex at
+     * this cell's own ORIGINAL, unadjusted flat surface height (never the mean of the four
+     * resolved corners, and never one of the resolved corners itself -- {@code ownHeight} is the
+     * same raw {@code LAYERS} value {@link CornerHeights#resolve} itself falls back to for an
+     * unbridged corner, read straight off {@code state} here rather than threaded through {@link
+     * ModelData}). The fan visits, in order, each of the four resolved OUTER corners and the four
+     * EDGE MIDPOINTS between them -- a midpoint is simply the arithmetic mean of that edge's two
+     * resolved corner endpoints (John: "a midpoint on the edge between the resolved corner
+     * endpoints is a straightforward option"), which is automatically identical whichever of the
+     * two edge-sharing cells computes it, since both already resolve those same two corners to
+     * the same values (the existing corner-joining guarantee this topology builds on, not a new
+     * one). Two triangles per quadrant (e.g. NW: center-Wmid-NW, then center-NW-Nmid) -- the
+     * "umbrella" fan order below walks the eight perimeter points consecutively, so consecutive
+     * pairs with the center are exactly those two triangles for every quadrant in turn.
+     *
+     * <p>Winding: {@link #fanPerimeter}'s floor order winds every one of its eight (center,
+     * perimeter[i], perimeter[i+1]) triangles with a positive-Y (upward) geometric normal --
+     * confirmed by hand-computing the cross product for the first triangle, the same way {@link
+     * SlantedLayeredGeometry}'s own class doc confirms the old 2-triangle quad's winding. A
+     * ceiling underside needs the OPPOSITE winding (see that same class doc for why remapping Y
+     * alone can never flip a triangle's winding): {@link #fanPerimeter} returns the floor order
+     * reversed for ceiling, the same "reverse the traversal order" fix already used for the old
+     * quad and for the side walls.
+     */
     private List<BakedQuad> capQuads(BlockState state, RandomSource rand, CornerHeights.ResolvedCorners corners,
             boolean ceiling, @Nullable RenderType renderType) {
         Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
@@ -255,26 +281,63 @@ public final class SlantedLayeredBakedModel extends BakedModelWrapper<BakedModel
         TextureAtlasSprite sprite = reference != null ? reference.getSprite() : originalModel.getParticleIcon();
         int tintIndex = reference != null ? reference.getTintIndex() : -1;
 
-        // A ceiling underside's triangles must wind in the REVERSED order from a floor top's --
-        // remapping Y alone cannot flip which way a quad faces (see SlantedLayeredGeometry class
-        // doc: a triangle's normal Y-component depends only on X/Z, never Y), so the vertex-order
-        // overload itself carries the ceiling flag, not just the Y-coordinate lookup below.
-        Corner[] order = SlantedLayeredGeometry.clockwiseVertexOrder(corners, ceiling);
-        QuadBakingVertexConsumer consumer = new QuadBakingVertexConsumer();
-        consumer.setDirection(capFace);
-        consumer.setSprite(sprite);
-        consumer.setTintIndex(tintIndex);
-        consumer.setShade(true);
-        consumer.setHasAmbientOcclusion(true);
-        for (Corner corner : order) {
-            float x = cornerX(corner);
-            float z = cornerZ(corner);
-            float y = cornerY(corner, corners, ceiling);
-            consumer.addVertex(x, y, z).setColor(255, 255, 255, 255)
-                    .setUv(sprite.getU(x), sprite.getV(z))
-                    .setNormal(0f, ceiling ? -1f : 1f, 0f);
+        int ownHeight = state.getValue(LayeredBlock.LAYERS);
+        float centerY = (float) ((ceiling ? (16 - ownHeight) : ownHeight) / 16.0);
+        float[] center = {0.5f, centerY, 0.5f};
+        float[][] perimeter = fanPerimeter(corners, ceiling);
+
+        List<BakedQuad> quads = new ArrayList<>(perimeter.length);
+        for (int i = 0; i < perimeter.length; i++) {
+            float[] a = perimeter[i];
+            float[] b = perimeter[(i + 1) % perimeter.length];
+            QuadBakingVertexConsumer consumer = new QuadBakingVertexConsumer();
+            consumer.setDirection(capFace);
+            consumer.setSprite(sprite);
+            consumer.setTintIndex(tintIndex);
+            consumer.setShade(true);
+            consumer.setHasAmbientOcclusion(true);
+            // A triangle, not a quad: the 4th vertex duplicates the 3rd, degenerating this
+            // BakedQuad's second implicit triangle (0,2,3) to zero area so only the real
+            // triangle (center, a, b) actually renders.
+            for (float[] v : new float[][] {center, a, b, b}) {
+                consumer.addVertex(v[0], v[1], v[2]).setColor(255, 255, 255, 255)
+                        .setUv(sprite.getU(v[0]), sprite.getV(v[2]))
+                        .setNormal(0f, ceiling ? -1f : 1f, 0f);
+            }
+            quads.add(consumer.bakeQuad());
         }
-        return List.of(consumer.bakeQuad());
+        return quads;
+    }
+
+    /**
+     * The eight {@code (x, y, z)} fan perimeter points, in winding order for {@code ceiling} --
+     * see {@link #capQuads}'s doc. {@code y} for an outer corner is that corner's own resolved
+     * height; {@code y} for a midpoint is the arithmetic mean of its two adjoining corners'
+     * resolved heights (both already converted to this face's local {@code [0,1]} fraction, per
+     * {@link #cornerY}).
+     */
+    private static float[][] fanPerimeter(CornerHeights.ResolvedCorners corners, boolean ceiling) {
+        float nw = cornerY(Corner.NW, corners, ceiling);
+        float ne = cornerY(Corner.NE, corners, ceiling);
+        float se = cornerY(Corner.SE, corners, ceiling);
+        float sw = cornerY(Corner.SW, corners, ceiling);
+        float nMid = (nw + ne) / 2f;
+        float eMid = (ne + se) / 2f;
+        float sMid = (se + sw) / 2f;
+        float wMid = (sw + nw) / 2f;
+        // In (x, y, z) order, matching cornerX/cornerZ's NW=(0,0), NE=(1,0), SE=(1,1), SW=(0,1).
+        float[][] floorOrder = {
+            {0f, sw, 1f}, {0.5f, sMid, 1f}, {1f, se, 1f}, {1f, eMid, 0.5f},
+            {1f, ne, 0f}, {0.5f, nMid, 0f}, {0f, nw, 0f}, {0f, wMid, 0.5f},
+        };
+        if (!ceiling) {
+            return floorOrder;
+        }
+        float[][] reversed = new float[floorOrder.length][];
+        for (int i = 0; i < floorOrder.length; i++) {
+            reversed[i] = floorOrder[floorOrder.length - 1 - i];
+        }
+        return reversed;
     }
 
     /**

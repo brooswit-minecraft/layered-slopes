@@ -53,6 +53,16 @@ public final class SlantedLayeredBlockGameTests {
 
         helper.setBlock(low, block.defaultBlockState().setValue(LayeredBlock.LAYERS, 4));
         helper.setBlock(high, block.defaultBlockState().setValue(LayeredBlock.LAYERS, 12));
+        // MINECRAFT-626 round 3: a corner touching AIR now overrides to zero height outright
+        // (John's three-tier rule), which would otherwise swamp this test's own "plain average"
+        // case -- north/south of both cells are filled with the same material (within
+        // MAX_BRIDGE_DELTA, so eligible everywhere they touch) so every corner under test has
+        // ONLY LAYERED participants, isolating the averaging behavior this test actually exists
+        // to check from the (separately covered) full/empty override tiers.
+        helper.setBlock(low.north(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(low.south(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(high.north(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(high.south(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
 
         BlockPos lowAbs = helper.absolutePos(low);
         BlockPos highAbs = helper.absolutePos(high);
@@ -66,12 +76,12 @@ public final class SlantedLayeredBlockGameTests {
 
         helper.assertTrue(fromLow.ne().isPresent() && fromHigh.nw().isPresent(),
                 "the shared NE/NW corner must bridge between two eligible same-material neighbors");
-        helper.assertTrue(fromLow.ne().getAsInt() == fromHigh.nw().getAsInt(),
-                "low's NE corner (" + fromLow.ne().getAsInt() + ") must equal high's NW corner (" + fromHigh.nw().getAsInt() + ")");
-        helper.assertTrue(fromLow.se().getAsInt() == fromHigh.sw().getAsInt(),
+        helper.assertTrue(fromLow.ne().getAsDouble() == fromHigh.nw().getAsDouble(),
+                "low's NE corner (" + fromLow.ne().getAsDouble() + ") must equal high's NW corner (" + fromHigh.nw().getAsDouble() + ")");
+        helper.assertTrue(fromLow.se().getAsDouble() == fromHigh.sw().getAsDouble(),
                 "low's SE corner must equal high's SW corner");
         // Midpoint of 4 and 12 is 8 -- both sides must land on the same shared value.
-        helper.assertTrue(fromLow.ne().getAsInt() == 8, "expected the shared corner to be the midpoint, got " + fromLow.ne().getAsInt());
+        helper.assertTrue(fromLow.ne().getAsDouble() == 8, "expected the shared corner to be the midpoint, got " + fromLow.ne().getAsDouble());
         helper.succeed();
     }
 
@@ -93,6 +103,12 @@ public final class SlantedLayeredBlockGameTests {
 
         helper.setBlock(low, block.defaultBlockState().setValue(LayeredBlock.LAYERS, 4));
         helper.setBlock(high, block.defaultBlockState().setValue(LayeredBlock.LAYERS, 12));
+        // See adjacentCellsAgreeOnTheirSharedCornerHeight's matching comment: isolate the plain
+        // averaging behavior from the (separately covered) empty-neighbor override.
+        helper.setBlock(low.north(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(low.south(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(high.north(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
+        helper.setBlock(high.south(), block.defaultBlockState().setValue(LayeredBlock.LAYERS, 8));
 
         BlockState lowState = helper.getBlockState(low);
         BlockState highState = helper.getBlockState(high);

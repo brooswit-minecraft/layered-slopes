@@ -40,7 +40,7 @@ public final class SlantedRampShapes {
         return shape.optimize();
     }
 
-    private static VoxelShape quadrantBox(int minX, int minZ, boolean ceiling, int height) {
+    private static VoxelShape quadrantBox(int minX, int minZ, boolean ceiling, double height) {
         return ceiling
                 ? Block.box(minX, 16 - height, minZ, minX + 8, 16, minZ + 8)
                 : Block.box(minX, 0, minZ, minX + 8, height, minZ + 8);
