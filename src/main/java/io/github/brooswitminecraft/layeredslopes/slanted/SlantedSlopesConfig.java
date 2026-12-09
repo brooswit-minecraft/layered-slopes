@@ -11,7 +11,19 @@ import net.neoforged.neoforge.common.ModConfigSpec;
  * AUTOMATICALLY on existing eligible blocks -- no per-block manual opt-in").
  *
  * <p>Read on both sides (collision shaping is server-authoritative, rendering is client-only), so
- * this is a {@code COMMON} config, synced like any other NeoForge common config.
+ * this MUST be a {@code SERVER}-type config, not {@code COMMON}: NeoForge's {@code
+ * ConfigSync.syncConfigs()} only transmits {@code ModConfig.Type.SERVER} configs to connecting
+ * clients -- {@code COMMON} configs are each side's own local file and are never synced at all
+ * (confirmed against NeoForge's own {@code ConfigSync} source; see PR #7 review, second round).
+ * Registering this as {@code COMMON} let a dedicated server enable the feature while every
+ * connected client silently kept rendering with its own local (default-off) value -- the server
+ * would collide with slopes while clients rendered flat boxes, or vice versa. Registered as
+ * {@code SERVER} in {@code LayeredSlopesMod}, the authoritative value lives on the server and
+ * NeoForge overlays the synced value into this same in-memory {@link ModConfigSpec} on every
+ * connected client, so {@link #isEnabled()} -- called fresh on every query, never cached -- reads
+ * the server's value on both sides once synced, with no separate client-only copy to drift out of
+ * sync. In a single-player/integrated-server game there is nothing to sync (client and server are
+ * the same process), so the local value simply applies directly, same as before.
  */
 public final class SlantedSlopesConfig {
     public static final ModConfigSpec SPEC;
