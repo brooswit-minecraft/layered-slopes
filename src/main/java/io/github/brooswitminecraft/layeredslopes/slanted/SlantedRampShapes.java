@@ -1,5 +1,10 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import java.util.concurrent.ExecutionException;
+
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -60,8 +65,41 @@ public final class SlantedRampShapes {
     /** Boxes per axis (so {@value #GRID} * {@value #GRID} boxes total) the footprint is decomposed into. */
     public static final int GRID = 16;
 
+    /**
+     * MINECRAFT-626 round 4 (John, post-release v0.5.3 Zippy preview): this {@code GRID x GRID}
+     * box union plus {@link VoxelShape#optimize()} is real, measurable per-call CPU cost (John's
+     * own JVM samples pinned it to this class's {@code Shapes.joinUnoptimized} loop and {@code
+     * optimize()} specifically), and {@link LayeredBlock#getShape}/{@code getCollisionShape} are
+     * called far more often than just real player collision checks -- light occlusion and chunk
+     * smoothing during world generation query a layered block's shape too, for every such block
+     * near spawn, well before any player ever joins. {@link #build} is a pure function of {@code
+     * (anchor, corners, ownHeight)} -- the exact three inputs this cache key captures, each
+     * already an exactly-computed, order-independent value (round 3's exact-mean change made
+     * {@code ResolvedCorners} a plain {@code double} record with ordinary bit-identical equality,
+     * not a derived/rounded approximation that could silently miss on what should be "the same"
+     * configuration) -- so memoizing the built {@link VoxelShape} per distinct configuration turns
+     * most real calls into a cache hit instead of a fresh 256-box rebuild: natural terrain
+     * generates long stretches of cells sharing the same or a small number of recurring resolved
+     * corner profiles (flat ground, a shared slope angle), not a unique profile per block.
+     * Bounded (not unbounded) to cap worst-case memory if a world somehow generates an unusually
+     * wide spread of distinct configurations.
+     */
+    private static final Cache<ShapeKey, VoxelShape> CACHE = CacheBuilder.newBuilder().maximumSize(4096).build();
+
+    private record ShapeKey(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+    }
+
     /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
     public static VoxelShape build(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+        ShapeKey key = new ShapeKey(anchor, corners, ownHeight);
+        try {
+            return CACHE.get(key, () -> buildUncached(anchor, corners, ownHeight));
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("failed to build slanted ramp shape for " + key, e.getCause());
+        }
+    }
+
+    private static VoxelShape buildUncached(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
         boolean ceiling = anchor.isCeiling();
         double cellSize = 16.0 / GRID;
         VoxelShape shape = Shapes.empty();
