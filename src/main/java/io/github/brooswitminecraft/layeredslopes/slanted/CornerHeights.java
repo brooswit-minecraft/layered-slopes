@@ -1,9 +1,14 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import io.github.brooswitminecraft.layeredslopes.Anchor;
 import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
@@ -23,17 +28,29 @@ import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
  * never mixed, since the two anchors measure height from opposite references.
  *
  * <p>Every one of the eight neighbor lookups here (all four edge neighbors AND all four
- * diagonal ones) is gated on {@link LevelReader#hasChunkAt} first, never a bare
- * {@link BlockGetter#getBlockState} alone: on a real server, a position whose chunk isn't
- * loaded must read back as ineligible (preserve the stock flat profile) rather than risk
- * forcing that chunk to load just to decide whether to bridge a corner -- see MINECRAFT-621
- * review: "use a non-loading read on the server, including when only the fourth (diagonal)
- * chunk is absent." {@code level} is typed as the more general {@link BlockGetter} (matching
- * {@code Block#getShape}/{@code getCollisionShape}'s own parameter type), so the loaded check is
- * skipped only for a caller that hands in some other non-{@link LevelReader} {@link BlockGetter}
- * (e.g. a unit-test fake with no chunks to load in the first place, or the client's render-time
- * {@code RenderChunkRegion}, which is never allowed to touch an unloaded chunk in the first
- * place) -- every real server/client level is a {@link LevelReader}.
+ * diagonal ones) reads the neighbor's state through {@link #resolveLoadedState}, never a bare
+ * {@link BlockGetter#getBlockState} alone. On a real {@link Level} this reads the already-cached
+ * {@link LevelChunk} via {@link net.minecraft.world.level.chunk.ChunkSource#getChunkNow} and
+ * reads its in-memory state directly, rather than going through {@code Level#getBlockState}'s own
+ * {@code ChunkSource#getChunk} path -- a real, confirmed difference, not a style choice
+ * (MINECRAFT-626 investigation of NeoForge 21.1.265's decompiled {@code ServerChunkCache}):
+ * {@code ServerChunkCache#getChunk(x, z, status, requireChunk)} checks {@code
+ * Thread.currentThread() != this.mainThread} BEFORE even consulting its own small chunk cache, and
+ * when true (i.e. called from any thread other than the level's own, such as the async lighting
+ * worker) unconditionally reschedules the real chunk fetch onto the main thread and {@code
+ * CompletableFuture.join()}s on it -- regardless of whether that chunk is already fully resident.
+ * That cross-thread join is exactly what deadlocked Save and Quit (MINECRAFT-626): the lighting
+ * worker's shape query joined on a main-thread task that the main thread -- itself blocked
+ * elsewhere during shutdown -- never got around to running. {@code ServerChunkCache#getChunkNow},
+ * by contrast, is overridden specifically to return {@code null} immediately when called off the
+ * main thread, never dispatching or blocking; this class relies on exactly that property, not on
+ * {@link LevelReader#hasChunkAt}, which only proves the chunk is resident right now and says
+ * nothing about whether the very next {@code getBlockState} call on it would take the
+ * cross-thread path. {@code level} is typed as the more general {@link BlockGetter} (matching
+ * {@code Block#getShape}/{@code getCollisionShape}'s own parameter type); the {@link LevelReader}
+ * fallback below covers any caller that hands in some other non-{@link Level} {@link BlockGetter}
+ * (e.g. a unit-test fake, or the client's render-time {@code RenderChunkRegion}, which is never
+ * allowed to touch an unloaded chunk in the first place).
  *
  * <p>Corner naming follows compass points looking down at the cell from
  * above: NW/NE/SW/SE, where north is -Z and west is -X, matching
@@ -81,20 +98,32 @@ public final class CornerHeights {
         return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS));
     }
 
-    /** True unless {@code level} is a real {@link LevelReader} whose chunk at {@code pos} isn't loaded. */
-    private static boolean isLoaded(BlockGetter level, BlockPos pos) {
-        return !(level instanceof LevelReader reader) || reader.hasChunkAt(pos);
+    /**
+     * The state at {@code pos} if it can be read without any risk of a cross-thread chunk-load
+     * dispatch/join, else {@code null}. See the class doc for why a bare {@code
+     * LevelReader#hasChunkAt} check is not sufficient on its own.
+     */
+    @Nullable
+    private static BlockState resolveLoadedState(BlockGetter level, BlockPos pos) {
+        if (level instanceof Level realLevel) {
+            LevelChunk chunk = realLevel.getChunkSource().getChunkNow(
+                    SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
+            return chunk != null ? chunk.getBlockState(pos) : null;
+        }
+        if (level instanceof LevelReader reader && !reader.hasChunkAt(pos)) {
+            return null;
+        }
+        return level.getBlockState(pos);
     }
 
     /**
-     * Resolves the neighbor cell at {@code pos}, first checking {@link #isLoaded} so an unloaded
-     * chunk -- edge or diagonal alike -- is always treated as ineligible rather than read.
+     * Resolves the neighbor cell at {@code pos} from whatever {@link #resolveLoadedState} can
+     * safely read, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge or diagonal
+     * alike -- is always treated as ineligible rather than read.
      */
     private static SharedCornerMath.Cell resolveNeighbor(BlockGetter level, BlockPos pos, LayeredBlock block, Anchor anchor) {
-        if (!isLoaded(level, pos)) {
-            return SharedCornerMath.Cell.INELIGIBLE;
-        }
-        return resolve(block, level.getBlockState(pos), anchor);
+        BlockState neighbor = resolveLoadedState(level, pos);
+        return neighbor == null ? SharedCornerMath.Cell.INELIGIBLE : resolve(block, neighbor, anchor);
     }
 
     /**

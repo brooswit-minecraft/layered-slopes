@@ -92,27 +92,31 @@ class SharedCornerMathTest {
     }
 
     @Test
-    void diagonalOnlyPairDoesNotBridge_nwSeVariant() {
+    void diagonalOnlyPairBridges_nwSeVariant() {
         // nw and se are eligible (e.g. this cell and its diagonal neighbor); ne and sw -- the two
-        // cells that would actually connect them edge-wise -- are both ineligible/air. Averaging
-        // these across what is really a gap would be a phantom slope (MINECRAFT-621 review:
-        // "diagonal-only 4/12 layers currently average to 8 across air").
-        assertFalse(SharedCornerMath.junctionHeight(Cell.of(4), Cell.INELIGIBLE, Cell.INELIGIBLE, Cell.of(12)).isPresent());
+        // cells that would otherwise connect them edge-wise -- are both ineligible/air. Per
+        // MINECRAFT-626's acceptance ("a pair that touches only diagonally when the other two
+        // cells are absent" must resolve one identical vertex height), this now bridges to the
+        // ordinary two-cell average, reversing the MINECRAFT-621-era carve-out.
+        OptionalInt result = SharedCornerMath.junctionHeight(Cell.of(4), Cell.INELIGIBLE, Cell.INELIGIBLE, Cell.of(12));
+        assertTrue(result.isPresent());
+        assertEquals(Math.round((4 + 12) / 2.0f), result.getAsInt());
     }
 
     @Test
-    void diagonalOnlyPairDoesNotBridge_neSwVariant() {
+    void diagonalOnlyPairBridges_neSwVariant() {
         // The mirror arrangement: ne and sw eligible, nw and se ineligible -- same diagonal-only
-        // shape, rotated.
-        assertFalse(SharedCornerMath.junctionHeight(Cell.INELIGIBLE, Cell.of(4), Cell.of(12), Cell.INELIGIBLE).isPresent());
+        // shape, rotated; must bridge identically.
+        OptionalInt result = SharedCornerMath.junctionHeight(Cell.INELIGIBLE, Cell.of(4), Cell.of(12), Cell.INELIGIBLE);
+        assertTrue(result.isPresent());
+        assertEquals(Math.round((4 + 12) / 2.0f), result.getAsInt());
     }
 
     @Test
     void connectedLWithAThirdEligibleCellBridgesNormally() {
-        // Same nw/se diagonal pair as above, but now ne (one of the two cells that would
-        // connect them edge-wise) is ALSO eligible -- a real connected L of three mutually
-        // touching cells, not a diagonal-only gap. This must bridge like any ordinary
-        // 3-eligible junction (average of the three), not stay flat.
+        // Same nw/se diagonal pair as above, but now ne is ALSO eligible -- a connected L of
+        // three mutually touching cells. Bridges like any ordinary 3-eligible junction (average
+        // of the three).
         OptionalInt result = SharedCornerMath.junctionHeight(Cell.of(4), Cell.of(8), Cell.INELIGIBLE, Cell.of(12));
         assertTrue(result.isPresent());
         assertEquals(Math.round((4 + 8 + 12) / 3.0f), result.getAsInt());
@@ -127,10 +131,14 @@ class SharedCornerMathTest {
     }
 
     @Test
-    void allFourEligibleIsNeverTreatedAsDiagonalOnly() {
-        // With all four present there is no "only a diagonal pair" shape to misfire on.
+    void allFourEligibleBridgesNormally() {
+        // A fully edge+diagonal-connected four-cell vertex -- the other half of MINECRAFT-626's
+        // "a grid vertex ... should resolve one identical vertex height" requirement (the
+        // diagonal-only-pair variants above cover the two-cell case); with all four present this
+        // is an ordinary 4-eligible junction, one shared height every one of the four reads back.
         OptionalInt result = SharedCornerMath.junctionHeight(Cell.of(4), Cell.of(8), Cell.of(10), Cell.of(12));
         assertTrue(result.isPresent());
+        assertEquals(Math.round((4 + 8 + 10 + 12) / 4.0f), result.getAsInt());
     }
 
     @Test
