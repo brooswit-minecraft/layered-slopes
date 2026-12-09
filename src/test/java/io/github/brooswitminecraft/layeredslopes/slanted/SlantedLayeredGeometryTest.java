@@ -372,4 +372,122 @@ class SlantedLayeredGeometryTest {
         double expected = (ownHeight + nw) / 2.0;
         assertEquals(expected, SlantedLayeredGeometry.heightAt(x, z, nw, ne, sw, se, ownHeight), 1e-9);
     }
+
+    /**
+     * MINECRAFT-626 round 3 (John's correction on PR #10): a box approximation sampled only at
+     * its own footprint center proves nothing about how far that box can drift from the true fan
+     * surface ELSEWHERE within its own footprint -- this computes the actual worst-case gap, the
+     * same {@code GRID}-box-per-cell decomposition {@code SlantedRampShapes} uses (replicated
+     * here in pure arithmetic as a literal {@value #PRODUCTION_GRID}, matching {@code
+     * SlantedRampShapes.GRID} -- that class's own doc records why that specific value was chosen,
+     * since {@code VoxelShape}/{@code Block.box} aren't reachable from this Minecraft-free test
+     * module to reference the constant directly), by densely sampling many points inside each
+     * grid box's own footprint and comparing against {@link SlantedLayeredGeometry#heightAt} at
+     * those same points. Measured results, reported here rather than hidden: at the OLD {@code
+     * GRID=4} this same steep case measured ~2.44 sixteenths (~0.15 of a block) -- large enough
+     * to plausibly feel like a step -- which is why production moved to {@value
+     * #PRODUCTION_GRID}, where it measures ~0.6 sixteenths (~4% of a block) instead.
+     */
+    private static final int PRODUCTION_GRID = 16;
+
+    @Test
+    void maxDeviationOfTheGridBoxApproximationFromTheTrueFanSurface() {
+        // A deliberately steep, uneven case (round-3 removed the old cliff cutoff for the
+        // all-LAYERED mean, so corners this far apart are now a real, reachable case, not just a
+        // worst-case hypothetical): max deviation reported here is what a player would actually
+        // feel as a snag/step while walking diagonally across this exact corner configuration.
+        double nw = 2, ne = 10, se = 16, sw = 4, ownHeight = 5;
+        double maxDeviation = maxGridApproximationDeviation(nw, ne, sw, se, ownHeight, PRODUCTION_GRID);
+        // 1 sixteenth (one full LAYERS unit) is this mod's own established "a step this size
+        // reads as a real layer, not noise" granularity (see LayerMath/LAYERS itself, always an
+        // integer sixteenth) -- the measured worst case here is comfortably under that, i.e. finer
+        // than the smallest visible layer step the game itself already renders everywhere else.
+        assertTrue(maxDeviation < 1.0,
+                "max grid-box deviation from the true fan surface was " + maxDeviation
+                        + " sixteenths -- expected comfortably under 1.0 (one LAYERS unit)");
+    }
+
+    @Test
+    void maxDeviationStaysBoundedAcrossSeveralOtherCornerConfigurations() {
+        // A few more varied configurations (including a near-flat one, and the exact 4/8/11/14
+        // non-integral-mean case from this same round) -- confirms the bound above isn't specific
+        // to one lucky set of numbers.
+        assertTrue(maxGridApproximationDeviation(8, 8, 8, 9, 8, PRODUCTION_GRID) < 1.0);
+        assertTrue(maxGridApproximationDeviation(4, 8, 14, 11, 9.25, PRODUCTION_GRID) < 1.0);
+        assertTrue(maxGridApproximationDeviation(0, 16, 16, 0, 8, PRODUCTION_GRID) < 1.0);
+    }
+
+    /**
+     * Replicates {@code SlantedRampShapes.build}'s own box decomposition in pure arithmetic: a
+     * {@code grid x grid} set of boxes, each one's height sampled at its own footprint center
+     * (exactly what the production code does), then finds the largest absolute difference
+     * between that constant box height and the TRUE fan height at {@code samplesPerAxis^2} points
+     * densely covering that same box's footprint -- the actual worst-case gap a box can have from
+     * the real sloped surface it approximates, not just at the one point it was sampled from.
+     */
+    private static double maxGridApproximationDeviation(double nw, double ne, double sw, double se,
+            double ownHeight, int grid) {
+        double cellSize = 1.0 / grid;
+        int samplesPerAxis = 9;
+        double maxDeviation = 0;
+        for (int ix = 0; ix < grid; ix++) {
+            for (int iz = 0; iz < grid; iz++) {
+                double minX = ix * cellSize;
+                double minZ = iz * cellSize;
+                double boxHeight = SlantedLayeredGeometry.heightAt(
+                        minX + cellSize / 2, minZ + cellSize / 2, nw, ne, sw, se, ownHeight);
+                for (int sx = 0; sx < samplesPerAxis; sx++) {
+                    for (int sz = 0; sz < samplesPerAxis; sz++) {
+                        double px = minX + (sx + 0.5) * cellSize / samplesPerAxis;
+                        double pz = minZ + (sz + 0.5) * cellSize / samplesPerAxis;
+                        double trueHeight = SlantedLayeredGeometry.heightAt(px, pz, nw, ne, sw, se, ownHeight);
+                        maxDeviation = Math.max(maxDeviation, Math.abs(trueHeight - boxHeight));
+                    }
+                }
+            }
+        }
+        return maxDeviation;
+    }
+
+    /**
+     * MINECRAFT-626 round 3 (John's correction on PR #10): two adjacent cells' own fan surfaces
+     * must agree along their shared edge, not just each cell's own corners matching the other's
+     * (the pre-existing corner-bridging guarantee) -- a point ON the fan's outer boundary (as
+     * opposed to the center-to-corner interior) has a ZERO barycentric weight for the center
+     * vertex (any point on a triangle's own far edge, opposite a given vertex, has that vertex's
+     * weight at exactly zero), so the boundary height is a PURE two-point linear interpolation
+     * between the edge's two corners/midpoint -- independent of either cell's own center height
+     * entirely. Verified here with two cells whose shared (east/west) corners match but whose OWN
+     * other corners and center heights are deliberately very different, for BOTH anchors.
+     */
+    @Test
+    void sharedEdgeAgreesBetweenTwoCellsWithDifferentOwnHeightsForFloor() {
+        // Cell A's east edge (NE, SE) must equal cell B's west edge (NW, SW) -- the actual
+        // bridging guarantee -- but A and B otherwise have nothing in common.
+        double sharedNe = 10, sharedSe = 16;
+        double aNw = 2, aSw = 4, aOwn = 5;
+        double bNe = 20, bSe = 25, bOwn = 30; // B's own OTHER corners, unrelated to A
+
+        for (double z = 0; z <= 1.0; z += 0.1) {
+            double fromA = SlantedLayeredGeometry.heightAt(1.0, z, aNw, sharedNe, aSw, sharedSe, aOwn);
+            double fromB = SlantedLayeredGeometry.heightAt(0.0, z, sharedNe, bNe, sharedSe, bSe, bOwn);
+            assertEquals(fromA, fromB, 1e-9, "shared edge disagreement at z=" + z);
+        }
+    }
+
+    @Test
+    void sharedEdgeAgreesBetweenTwoCellsWithDifferentOwnHeightsForCeiling() {
+        // Anchor-agnostic math (per this class's own doc), but confirm explicitly rather than
+        // assume the floor case's agreement transfers -- same shared-edge setup, read through the
+        // ceiling (16-height) mapping each caller already applies on top of this pure function.
+        double sharedNe = 10, sharedSe = 16;
+        double aNw = 2, aSw = 4, aOwn = 5;
+        double bNe = 20, bSe = 25, bOwn = 30;
+
+        for (double z = 0; z <= 1.0; z += 0.1) {
+            double fromA = 16 - SlantedLayeredGeometry.heightAt(1.0, z, aNw, sharedNe, aSw, sharedSe, aOwn);
+            double fromB = 16 - SlantedLayeredGeometry.heightAt(0.0, z, sharedNe, bNe, sharedSe, bSe, bOwn);
+            assertEquals(fromA, fromB, 1e-9, "shared edge (ceiling) disagreement at z=" + z);
+        }
+    }
 }

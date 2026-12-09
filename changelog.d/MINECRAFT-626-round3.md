@@ -15,6 +15,9 @@ bump: patch
   as an eight-triangle fan around a center vertex at the cell's own original, unadjusted height,
   through the four resolved outer corners and the edge midpoints between them, instead of a
   single two-triangle quad across the four corners alone.
-- The collision shape now samples that same eight-triangle fan surface (a grid of boxes, each
-  sampled at its own footprint center) instead of the old four-quadrant-box approximation, which
-  only tracked the four resolved corners and had drifted from what the fan now renders.
+- The collision shape now samples that same eight-triangle fan surface (a 16x16 grid of boxes,
+  each sampled at its own footprint center) instead of the old four-quadrant-box approximation,
+  which only tracked the four resolved corners and had drifted from what the fan now renders.
+  Measured worst-case deviation from the true fan surface is ~0.6 sixteenths of a block (~4%) at
+  this grid size, down from ~2.4 sixteenths (~15%) at a coarser 4x4 grid that was tried first and
+  measured too large to ship.

@@ -26,11 +26,26 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  * triangle, so this is still an approximation, closer than the old one in exchange for more boxes
  * (matching the general pattern vanilla's own sloped-looking collision shapes, like stairs, use:
  * a small number of axis-aligned boxes approximating a non-axis-aligned visual, not an exact
- * mesh) -- {@code LayeredBlockGameTests#slantedCollisionTracksTheCapFanAtSamplePoints} (bumping
- * the ROOT module's required-GameTest count, since this is exactly the kind of render/collision
- * agreement evidence that gate exists to carry) samples real built {@link VoxelShape} output
- * against {@link SlantedLayeredGeometry#heightAt} directly to confirm the two actually agree,
- * not just that boxes exist.
+ * mesh).
+ *
+ * <p>MINECRAFT-626 round 3 (John's follow-up correction): sampling only at each box's own center
+ * proves nothing about how far that box can drift from the true surface ELSEWHERE within its own
+ * footprint. {@code SlantedLayeredGeometryTest#maxDeviationOfTheGridBoxApproximationFromTheTrueFanSurface}
+ * densely samples many points inside each box and measures the actual worst-case gap for several
+ * corner configurations, including a deliberately steep/uneven one (round 3 also removed the old
+ * {@code MAX_BRIDGE_DELTA} cliff cutoff for the all-LAYERED mean, so corners this far apart are a
+ * real reachable case, not just a hypothetical). At {@code GRID=4} the measured worst case was
+ * ~2.44 sixteenths (~0.15 of a block) -- large enough to plausibly feel like a step. {@value
+ * #GRID} was chosen after actually measuring several grid sizes: {@code GRID=16} brings the same
+ * worst case down to ~0.6 sixteenths (~4% of a block, well under one LAYERS unit -- this mod's own
+ * smallest meaningful height granularity everywhere else), small enough that a vehicle wheel or a
+ * walking player should not feel it as a snag, at the cost of more boxes per shape query (this
+ * feature stays an explicit opt-in preview; {@code dynamicShape()} already accepts a real per-query
+ * cost over vanilla's cached default, documented on {@code LayeredBlock}'s own constructor).
+ * {@code SlantedLayeredGeometryTest#sharedEdgeAgreesBetweenTwoCellsWithDifferentOwnHeightsForFloor}/
+ * {@code ...ForCeiling} separately confirm that two adjacent cells' fan surfaces agree exactly
+ * along their shared edge (not just that each cell's own box approximation matches its own fan),
+ * for both anchors.
  *
  * <p>For a floor-anchored cell each box runs from the floor (y=0) up to its sampled height. For a
  * ceiling-anchored cell it is the mirror image: each box runs from its sampled height down to the
@@ -43,7 +58,7 @@ public final class SlantedRampShapes {
     private SlantedRampShapes() {}
 
     /** Boxes per axis (so {@value #GRID} * {@value #GRID} boxes total) the footprint is decomposed into. */
-    public static final int GRID = 4;
+    public static final int GRID = 16;
 
     /** The ramp shape for {@code corners}, anchored as given, with this cell's own unadjusted {@code ownHeight} (the fan's center vertex). */
     public static VoxelShape build(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
