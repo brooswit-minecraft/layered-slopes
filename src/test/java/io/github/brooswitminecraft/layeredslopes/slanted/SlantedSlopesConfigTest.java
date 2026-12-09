@@ -1,6 +1,7 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import org.junit.jupiter.api.Test;
@@ -14,44 +15,54 @@ import org.junit.jupiter.api.Test;
  * isEnabled} at all) for the OTHER end of this lifecycle, block-registration time, in {@code
  * LayeredBlock#useShapeForLightOcclusion}'s own doc.
  *
- * <p>These call the real {@link SlantedSlopesConfig#isEnabled}/{@link SlantedSlopesConfig#SPEC}
- * (not a reimplementation) -- {@code ModConfigSpec} is a plain NeoForge library class, not a
- * registry type, so this needs none of the Minecraft registry/FML bootstrap round 8 found a real
- * {@code Block} needs; it compiles and runs here only because {@code build.gradle} already puts
- * {@code main}'s Minecraft/NeoForge classpath onto {@code test} too (round 5/6).
- *
- * <p>Both ends of the documented lifecycle are covered: a never-loaded spec (this class's own
- * static state, fresh in this JVM, covers the ALREADY-documented block-registration-time case --
- * {@code useShapeForLightOcclusion} itself still never calls {@code isEnabled} and so needs no
- * separate test of its own; its existing doc explains why, and that reasoning is untouched by
- * this round) and a spec explicitly torn down via the real {@code
- * ModConfigSpec#acceptConfig(null)} NeoForge itself calls on unload (covers the NEW teardown
- * case this round fixes). Mechanically both leave the spec in the identical "not loaded" state
- * -- {@link net.neoforged.neoforge.common.ModConfigSpec#isLoaded} only checks null -- but both
- * are asserted explicitly and by name so neither lifecycle moment can silently regress on its
- * own if a future change special-cased one of them.
+ * <p>MINECRAFT-626 round 10 (Wroosbit review: round 9's {@code SPEC.isLoaded() &&
+ * ENABLE_SLANTED_SLOPES.get()} fix was itself a TOCTOU race -- two separate calls, with NeoForge's
+ * own unload able to land in between): {@link SlantedSlopesConfig#isEnabled} no longer touches
+ * the live {@link net.neoforged.neoforge.common.ModConfigSpec} at query time AT ALL -- it reads a
+ * {@code volatile boolean} field this class only ever writes from inside a config lifecycle event
+ * handler (see {@code SlantedSlopesConfig}'s own class doc). The test below cannot construct a
+ * real {@code ModConfigEvent}/{@code ModConfig} to drive {@link SlantedSlopesConfig#onLoad}/
+ * {@link SlantedSlopesConfig#onReload} end to end -- both are FML-internal types with
+ * package-private constructors (confirmed by inspection, same wall round 8/9 already hit trying
+ * to construct a real {@code Block}), and {@code ModConfigSpec}'s own loaded-state setter ({@code
+ * acceptConfig}) takes a SEALED interface permitting only FML's own internal implementation --
+ * but what IS directly testable, and is the actual property this round's fix provides, is that
+ * {@link SlantedSlopesConfig#isEnabled} is now completely DECOUPLED from whatever state the live
+ * spec is in: {@link SlantedSlopesConfig#refreshFromLiveSpec} (the method {@code onLoad}/{@code
+ * onReload} call) still throws exactly like the OLD {@code isEnabled} did when the spec isn't
+ * loaded -- proving the live-spec hazard is still real -- while {@code isEnabled} itself, called
+ * at the exact same moment, does not: it was never calling that method to begin with.
  */
 class SlantedSlopesConfigTest {
 
     @Test
-    void isEnabledReturnsFalseBeforeTheConfigHasEverLoaded() {
+    void isEnabledNeverThrowsRegardlessOfTheLiveSpecsOwnLoadState() {
         assertFalse(SlantedSlopesConfig.SPEC.isLoaded(),
                 "this test assumes a fresh, never-loaded spec -- if this fails, something else in"
                         + " this test run already loaded it, invalidating the premise");
+
+        // The hazard this round's fix removes isEnabled() from: reading the LIVE config value
+        // while the spec isn't in a loaded state still throws, exactly like the pre-round-9
+        // isEnabled() did.
+        assertThrows(IllegalStateException.class, SlantedSlopesConfig::refreshFromLiveSpec,
+                "refreshFromLiveSpec (what onLoad/onReload call) must still throw when the live"
+                        + " spec genuinely isn't loaded -- if this stops throwing, the premise this"
+                        + " test is built on (that the hazard is real) is gone and isEnabled's own"
+                        + " decoupling from it no longer proves anything");
+
+        // isEnabled(), at this exact same moment, with the exact same unloaded spec -- does not
+        // throw, because it never calls refreshFromLiveSpec/the live spec at all.
         assertFalse(assertDoesNotThrow(SlantedSlopesConfig::isEnabled,
-                "isEnabled() must not throw before the config has ever loaded (the already-"
-                        + "documented block-registration-time hazard)"));
+                "isEnabled() must never throw regardless of the live spec's own load state -- this"
+                        + " is the real v0.5.5 Zippy chunk-render-worker crash, and the TOCTOU race"
+                        + " in round 9's first attempted fix (isLoaded() then get(), two separate"
+                        + " calls NeoForge's own unload could land in between)"));
     }
 
     @Test
-    void isEnabledReturnsFalseAfterTheConfigIsToreDownDuringClientDisconnect() {
-        // The real NeoForge teardown signal -- ModConfigSpec#acceptConfig(null) -- not a private
-        // field hack, so this exercises the actual call shape a config-unload event produces.
-        SlantedSlopesConfig.SPEC.acceptConfig(null);
-        assertFalse(SlantedSlopesConfig.SPEC.isLoaded(),
-                "acceptConfig(null) must leave the spec in a not-loaded state");
-        assertFalse(assertDoesNotThrow(SlantedSlopesConfig::isEnabled,
-                "isEnabled() must not throw after the config has been torn down mid-session --"
-                        + " this is the real v0.5.5 Zippy chunk-render-worker crash"));
+    void isEnabledDefaultsToTheConfigsOwnDocumentedOffDefault() {
+        assertFalse(SlantedSlopesConfig.isEnabled(),
+                "before any config lifecycle event has ever fired, isEnabled() must report this"
+                        + " config's own documented default (off), not an arbitrary/uninitialized value");
     }
 }

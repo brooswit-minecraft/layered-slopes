@@ -73,8 +73,8 @@ public final class SharedCornerMath {
      * to know each LAYERED participant's own valid window, not just the shared candidate value.
      * {@code height} and {@code windowLow} always shift by the exact SAME signed amount (both
      * {@code +dy*16} for a floor neighbor, both {@code -dy*16} for a ceiling one -- see {@link
-     * CornerHeights#resolve(LayeredBlock, BlockState, Anchor, BlockGetter, BlockPos, int)} for the
-     * derivation of why the sign depends on the anchor). The validated {@code height} range below is widened
+     * CornerHeights#resolve(BlockState, Anchor, BlockGetter, BlockPos, int)} for the derivation
+     * of why the sign depends on the anchor). The validated {@code height} range below is widened
      * accordingly (one block of shift, plus {@link #MAX_BRIDGE_DELTA}'s own margin) -- still a
      * sanity bound against genuine nonsense, not the tight {@code [MIN_LAYERS, MAX_LAYERS]}
      * invariant a same-Y value always satisfies. {@code height}/{@code windowLow} are meaningless

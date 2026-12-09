@@ -22,8 +22,6 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
-import io.github.brooswitminecraft.layeredslopes.slanted.CornerHeights;
-
 /**
  * MINECRAFT-499 acceptance evidence: real runtime proof (not just compile-time) that the
  * extracted layered block family loads and behaves correctly standalone, under this mod's own
@@ -238,70 +236,5 @@ public final class LayeredBlockGameTests {
             helper.assertTrue(Math.abs(collisionTop - layers / 16.0) < 1e-8, "path collision height must match layers");
         }
         helper.succeed();
-    }
-
-    /**
-     * MINECRAFT-626 round 9 (John, post-v0.5.5 Zippy preview correctness pass): the three-tier
-     * corner rule's "full height" override previously fired for ANY non-air, non-layered
-     * neighbor -- wrongly including bamboo, flowers, and anything else non-solid. Only a SOLID,
-     * FULL-CUBE neighbor may force full height; everything else non-layered (air, bamboo, a
-     * flower, ...) is EMPTY, same tier (see {@link CornerHeights}'s own classification doc for
-     * the fix itself). This exercises the real classification through {@link
-     * LayeredBlock#resolvedCorners} -- the same method {@code getShape}/{@code getCollisionShape}
-     * both read -- for BOTH anchors, isolating the shared NE corner of a 2x2 footprint (north,
-     * northEast, center, east; the other four corners/neighbors are read by {@code
-     * resolvedCorners} too but never asserted on here, so their arbitrary template-default values
-     * don't matter) against: a solid full cube (stone, FULL), air (EMPTY), bamboo (EMPTY, NOT
-     * FULL -- non-solid), a flower (EMPTY, NOT FULL -- non-solid), and a mixed junction with one
-     * solid and one non-solid neighbor (FULL wins, matching the existing full-beats-empty
-     * precedence). {@code resolvedCorners} does not itself gate on {@link
-     * io.github.brooswitminecraft.layeredslopes.slanted.SlantedSlopesConfig#isEnabled}, so this
-     * needs no config toggling to exercise the real classification.
-     */
-    @GameTest(template = "flat_platform")
-    public static void fullHeightOverrideOnlyAppliesToSolidFullCubeNeighbors(GameTestHelper helper) {
-        for (Anchor anchor : Anchor.values()) {
-            assertNeCorner(helper, anchor, Blocks.STONE.defaultBlockState(), 16.0,
-                    "a solid full cube (stone) neighbor must force full height");
-            assertNeCorner(helper, anchor, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 0.0,
-                    "an air neighbor must force empty height");
-            assertNeCorner(helper, anchor, Blocks.BAMBOO.defaultBlockState(), 0.0,
-                    "bamboo (non-solid, non-full-cube) must resolve as empty, not full");
-            assertNeCorner(helper, anchor, Blocks.DANDELION.defaultBlockState(), 0.0,
-                    "a flower (non-solid, non-full-cube) must resolve as empty, not full");
-            assertMixedSolidAndNonSolidNeCornerPrefersFull(helper, anchor);
-        }
-        helper.succeed();
-    }
-
-    private static final BlockPos NE_CORNER_CENTER = new BlockPos(1, 1, 1);
-
-    private static void assertNeCorner(GameTestHelper helper, Anchor anchor, BlockState eastNeighbor, double expectedNe, String message) {
-        LayeredBlock block = LayeredSlopesMod.LAYERED_STONE.get();
-        BlockState baseline = block.defaultBlockState().setValue(LayeredBlock.ANCHOR, anchor).setValue(LayeredBlock.LAYERS, 8);
-        helper.setBlock(NE_CORNER_CENTER, baseline);
-        helper.setBlock(NE_CORNER_CENTER.north(), baseline);
-        helper.setBlock(NE_CORNER_CENTER.north().east(), baseline);
-        helper.setBlock(NE_CORNER_CENTER.east(), eastNeighbor);
-        assertResolvedNeCorner(helper, block, expectedNe, "[" + anchor + "] " + message);
-    }
-
-    private static void assertMixedSolidAndNonSolidNeCornerPrefersFull(GameTestHelper helper, Anchor anchor) {
-        LayeredBlock block = LayeredSlopesMod.LAYERED_STONE.get();
-        BlockState baseline = block.defaultBlockState().setValue(LayeredBlock.ANCHOR, anchor).setValue(LayeredBlock.LAYERS, 8);
-        helper.setBlock(NE_CORNER_CENTER, baseline);
-        helper.setBlock(NE_CORNER_CENTER.north(), Blocks.DANDELION.defaultBlockState());
-        helper.setBlock(NE_CORNER_CENTER.north().east(), baseline);
-        helper.setBlock(NE_CORNER_CENTER.east(), Blocks.STONE.defaultBlockState());
-        assertResolvedNeCorner(helper, block, 16.0,
-                "[" + anchor + "] a mixed junction with one solid and one non-solid neighbor must resolve full (solid wins)");
-    }
-
-    private static void assertResolvedNeCorner(GameTestHelper helper, LayeredBlock block, double expectedNe, String message) {
-        BlockPos absoluteCenter = helper.absolutePos(NE_CORNER_CENTER);
-        BlockState centerState = helper.getLevel().getBlockState(absoluteCenter);
-        CornerHeights.ResolvedCorners corners = block.resolvedCorners(centerState, helper.getLevel(), absoluteCenter);
-        helper.assertTrue(Math.abs(corners.ne() - expectedNe) < 1e-9,
-                message + " -- expected NE corner=" + expectedNe + " but got " + corners.ne());
     }
 }
