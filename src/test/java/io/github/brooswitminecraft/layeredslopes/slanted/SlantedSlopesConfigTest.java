@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -64,5 +65,21 @@ class SlantedSlopesConfigTest {
         assertFalse(SlantedSlopesConfig.isEnabled(),
                 "before any config lifecycle event has ever fired, isEnabled() must report this"
                         + " config's own documented default (off), not an arbitrary/uninitialized value");
+    }
+
+    /**
+     * MINECRAFT-626 round 16: {@link SlantedSlopesConfig#collisionGridSize} follows the exact
+     * same lifecycle-cached pattern as {@link SlantedSlopesConfig#isEnabled} (see that field's
+     * own doc) -- never throws regardless of the live spec's load state, and reports this
+     * config's own documented default before any lifecycle event has fired.
+     */
+    @Test
+    void collisionGridSizeNeverThrowsAndDefaultsToTheConfigsOwnDocumentedDefault() {
+        int size = assertDoesNotThrow(SlantedSlopesConfig::collisionGridSize,
+                "collisionGridSize() must never throw regardless of the live spec's own load state,"
+                        + " same as isEnabled() -- it must not touch the live ConfigValue at query time");
+        assertEquals(SlantedSlopesConfig.DEFAULT_COLLISION_GRID_SIZE, size,
+                "before any config lifecycle event has ever fired, collisionGridSize() must report"
+                        + " this config's own documented default, not an arbitrary/uninitialized value");
     }
 }

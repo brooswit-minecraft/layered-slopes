@@ -30,8 +30,13 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  */
 class CollisionMergeDeviationTest {
 
-    /** Round 3's own already-rejected {@code LOW_GRID} worst-case deviation -- the bound this round's merge must stay comfortably under, not approach. */
-    private static final double REJECTED_LOW_GRID_DEVIATION_SIXTEENTHS = 2.44;
+    /**
+     * Round 3's own already-rejected {@code LOW_GRID} worst-case deviation -- the bound this
+     * round's merge must stay comfortably under, not approach. Shared with {@link
+     * SlantedRampShapes#FIDELITY_GUARD_SIXTEENTHS} (round 17's per-cell fallback escalates
+     * against this exact same number) so the two can never silently drift apart.
+     */
+    private static final double REJECTED_LOW_GRID_DEVIATION_SIXTEENTHS = SlantedRampShapes.FIDELITY_GUARD_SIXTEENTHS;
 
     private static double collisionTopAt(List<AABB> boxes, double xf, double zf) {
         double top = 0;

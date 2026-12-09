@@ -67,12 +67,10 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  *       unbridged ground, or four neighbors that all happen to resolve to the exact same height)
  *       skips grid construction ENTIRELY and returns a single full-footprint box -- the common
  *       case of flat, unbridged terrain pays none of this class's cost at all.</li>
- *   <li>Otherwise the grid size itself scales with how UNEVEN this specific configuration
- *       actually is: the spread (max minus min) across the center and four corners picks {@link
- *       #LOW_GRID} for a gentle slope (a small spread keeps even the coarser grid's own measured
- *       deviation comfortably small, since deviation scales with the local height gradient) and
- *       only reaches for the expensive {@link #HIGH_GRID} when the configuration is actually
- *       steep enough to need it. Within whichever grid is chosen, consecutive boxes along a row
+ *   <li>Otherwise the grid resolution is {@link SlantedSlopesConfig#collisionGridSize} (round 16
+ *       -- a single server-admin-configurable value applied uniformly, replacing an earlier
+ *       spread-adaptive {@link #LOW_GRID}/{@link #HIGH_GRID} choice; see that config's own doc).
+ *       Within whichever grid results, consecutive boxes along a row
  *       whose height stays within {@link #MAX_MERGED_RISER_SIXTEENTHS} of each other (an exact
  *       tie, common even within an uneven configuration since {@link
  *       SlantedLayeredGeometry#heightAt} is locally planar within each of the fan's eight
@@ -101,17 +99,28 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
 public final class SlantedRampShapes {
     private SlantedRampShapes() {}
 
-    /** Grid used for a configuration whose spread (see {@link #spread}) is at or under {@link #LOW_SPREAD_THRESHOLD}. */
+    /**
+     * MINECRAFT-626 round 16: {@link #buildUncached} no longer chooses between these two based on
+     * {@link #spread}/{@link #LOW_SPREAD_THRESHOLD} -- the grid is now a single server-admin-
+     * configurable value ({@link SlantedSlopesConfig#collisionGridSize}, default {@value
+     * SlantedSlopesConfig#DEFAULT_COLLISION_GRID_SIZE}) applied uniformly, chosen for the real
+     * server/client collision-shape agreement reasons that config's own doc explains, not
+     * per-cell. Kept (not deleted) as named reference points for the OLD fixed sizes round
+     * 3/4 measured and chose between -- {@code CollisionStepHeightTest} still exercises them
+     * directly to bound raw (pre-merge) per-sample step size at those two specific resolutions.
+     */
     public static final int LOW_GRID = 4;
-    /** Grid used for anything steeper than {@link #LOW_SPREAD_THRESHOLD}. */
+    /** See {@link #LOW_GRID}'s own doc -- the OLD default for a configuration steeper than {@link #LOW_SPREAD_THRESHOLD}, before round 16 made the grid uniformly configurable. */
     public static final int HIGH_GRID = 16;
     /**
-     * Spread (sixteenths) at or under which {@link #LOW_GRID} alone already keeps the
-     * grid-approximation deviation comfortably small: {@code LOW_GRID}'s measured worst-case
-     * deviation scales with the configuration's own spread (deviation is bounded by the local
-     * height gradient within a box, which itself scales with spread), so a spread this much
-     * smaller than the ~14-sixteenth case round 3 measured keeps the proportionally-scaled
-     * deviation well under one LAYERS unit too.
+     * See {@link #LOW_GRID}'s own doc -- no longer read by {@link #buildUncached} since round 16,
+     * kept as the threshold {@code CollisionStepHeightTest} still measures {@link #LOW_GRID}/
+     * {@link #HIGH_GRID} against. Spread (sixteenths) at or under which {@link #LOW_GRID} alone
+     * already keeps the grid-approximation deviation comfortably small: {@code LOW_GRID}'s
+     * measured worst-case deviation scales with the configuration's own spread (deviation is
+     * bounded by the local height gradient within a box, which itself scales with spread), so a
+     * spread this much smaller than the ~14-sixteenth case round 3 measured keeps the
+     * proportionally-scaled deviation well under one LAYERS unit too.
      */
     public static final double LOW_SPREAD_THRESHOLD = 4.0;
 
@@ -445,7 +454,84 @@ public final class SlantedRampShapes {
         return Math.min(Math.min(Math.min(a, b), Math.min(c, d)), e);
     }
 
+    /**
+     * MINECRAFT-626 round 3's own already-rejected {@code LOW_GRID} worst-case deviation from the
+     * true fan surface (~2.44 sixteenths) -- the bound {@link #effectiveGrid} escalates to stay
+     * under, and the same bound {@code CollisionMergeDeviationTest} enforces across its own broad
+     * sweep. Shared so the two can never drift apart: the production escalation and the test that
+     * verifies it mean the exact same number.
+     */
+    static final double FIDELITY_GUARD_SIXTEENTHS = 2.44;
+
     private static VoxelShape buildUncached(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight) {
+        // MINECRAFT-626 round 16 (John's implementation direction): the grid resolution is now
+        // server-admin-configurable ({@link SlantedSlopesConfig#collisionGridSize}, default 3) --
+        // see that config's own doc for why, and {@link #buildWithGrid} for the actual box
+        // construction, factored out so {@code CollisionMergeDeviationTest}/{@code
+        // SandstoneRampMovementTest} can directly compare grid sizes 2/3/4 (and {@link
+        // #MAX_MERGED_RISER_SIXTEENTHS}'s own round-15 merge, independently or combined) against
+        // each other with real inputs, not just the one value this round's config happens to be
+        // set to right now.
+        //
+        // <p>Round 17 (John's decision): the configured grid stays the fast common path, but
+        // {@link #effectiveGrid} can escalate ONE cell past it when that cell's own spread would
+        // otherwise blow past {@link #FIDELITY_GUARD_SIXTEENTHS} -- see its own doc for why this
+        // check is cheap enough to run on every query. mergeTolerance is 0 here, not {@link
+        // #MAX_MERGED_RISER_SIXTEENTHS}: John's own "no reliance on the X-only merge" is not just
+        // "unneeded" at grid 2-4 (confirmed inert there), it is actively HARMFUL once a cell has
+        // been escalated to a finer grid -- a real measurement found the round-15 merge pushes an
+        // escalated cell's own worst-case deviation from 2.17 sixteenths (comfortably under the
+        // guard) up to 3.2 (over it), because merging commits a wider run to its LAST column's
+        // height, which is a coarser approximation than the finer grid was escalated to provide.
+        // The hybrid grid approach stands on its own; the merge logic stays in {@link
+        // #buildWithGrid} only so tests can still exercise it directly for comparison.
+        int grid = effectiveGrid(corners, ownHeight, SlantedSlopesConfig.collisionGridSize());
+        return buildWithGrid(anchor, corners, ownHeight, grid, 0.0);
+    }
+
+    /**
+     * MINECRAFT-626 round 17 (John's decision, following round 16's finding that 2x2/3x3/4x4 all
+     * fix the real step-up stutter but ALL fail the existing broad-sweep fidelity guard on
+     * degenerate single-cell configurations -- flat corners against a sharply different {@code
+     * ownHeight} -- while only grid&ge;8 satisfies that guard but brings back some of the
+     * original stutter): keep the configured grid as the fast, common path for every ordinary
+     * cell, and ONLY escalate the one cell whose own configuration actually risks the guard.
+     *
+     * <p>Detecting that risk does NOT require building the shape and sampling it against {@link
+     * SlantedLayeredGeometry#heightAt} the way {@code CollisionMergeDeviationTest}'s own broad
+     * sweep does -- round 16's sweep data showed {@code spread / grid} is already a safe (never an
+     * under-) estimate of that sampled worst-case deviation at every grid size checked (2 through
+     * 16), so comparing it against {@link #FIDELITY_GUARD_SIXTEENTHS} is one division against a
+     * value ({@link #spread}) this method already needs to compute to build the shape at all --
+     * no sweep over sample points on the common path, exactly as required. When that estimate
+     * exceeds the guard, this escalates to the SMALLEST grid whose own {@code spread / grid}
+     * estimate comes back under it, rather than jumping straight to a fixed, much finer fallback
+     * -- most escalations need only a small bump, not the grid=8 round 16 measured as sufficient
+     * for the worst possible spread (16).
+     */
+    static int effectiveGrid(CornerHeights.ResolvedCorners corners, double ownHeight, int configuredGrid) {
+        double spread = spread(corners, ownHeight);
+        if (spread <= 0.0) {
+            return configuredGrid;
+        }
+        double estimatedDeviation = spread / configuredGrid;
+        if (estimatedDeviation <= FIDELITY_GUARD_SIXTEENTHS) {
+            return configuredGrid;
+        }
+        int requiredGrid = (int) Math.ceil(spread / FIDELITY_GUARD_SIXTEENTHS);
+        return Math.max(configuredGrid, requiredGrid);
+    }
+
+    /**
+     * The actual collision-box construction, with BOTH the grid resolution and the round-15
+     * riser-merge tolerance as explicit parameters -- package-private so tests can directly
+     * compare combinations ({@code grid=2/3/4} with merging on or off) against real production
+     * inputs, rather than only observing whatever {@link #buildUncached} currently reads from
+     * config. {@code mergeTolerance=0} reduces the merge step to its original round-4 behavior
+     * (exact ties only), letting a test isolate "does the grid size ALONE fix this" from "does
+     * the round-15 merge contribute anything on top of a given grid size."
+     */
+    static VoxelShape buildWithGrid(Anchor anchor, CornerHeights.ResolvedCorners corners, double ownHeight, int grid, double mergeTolerance) {
         boolean ceiling = anchor.isCeiling();
         double spread = spread(corners, ownHeight);
         if (spread == 0.0) {
@@ -453,7 +539,6 @@ public final class SlantedRampShapes {
             // footprint is one height, so it is one box, with none of this class's grid cost.
             return singleBox(0, 0, 16, 16, ceiling, ownHeight);
         }
-        int grid = spread <= LOW_SPREAD_THRESHOLD ? LOW_GRID : HIGH_GRID;
         double cellSize = 16.0 / grid;
         List<VoxelShape> boxes = new ArrayList<>(grid);
         for (int iz = 0; iz < grid; iz++) {
@@ -462,8 +547,13 @@ public final class SlantedRampShapes {
             double[] heights = new double[grid];
             for (int ix = 0; ix < grid; ix++) {
                 double centerXFraction = (ix * cellSize + cellSize / 2) / 16.0;
-                heights[ix] = SlantedLayeredGeometry.heightAt(centerXFraction, centerZFraction,
-                        corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight);
+                // MINECRAFT-626 round 16: clamped to [0, 16] -- heightAt's own interpolation can
+                // land a hair below 0 (floating-point noise, e.g. -4.44e-16) for some grid/corner
+                // combinations, which Block.box then rejects outright (min > max). Collision-only:
+                // this clamps the SAMPLE this method takes for its own box heights, not heightAt
+                // itself, so the render fan (which calls heightAt directly) is unaffected.
+                heights[ix] = Math.clamp(SlantedLayeredGeometry.heightAt(centerXFraction, centerZFraction,
+                        corners.nw(), corners.ne(), corners.sw(), corners.se(), ownHeight), 0.0, 16.0);
             }
             // MINECRAFT-626 round 15: merge a whole run of consecutive columns into one wider box
             // whenever doing so keeps EVERY sample already absorbed into that run within
@@ -488,7 +578,7 @@ public final class SlantedRampShapes {
                     double candidate = heights[runEnd];
                     double newMin = Math.min(runMin, candidate);
                     double newMax = Math.max(runMax, candidate);
-                    if (newMax - newMin > MAX_MERGED_RISER_SIXTEENTHS) {
+                    if (newMax - newMin > mergeTolerance) {
                         break;
                     }
                     runMin = newMin;

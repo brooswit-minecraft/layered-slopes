@@ -61,10 +61,27 @@ import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
  * {@link #cachedEnabled} updates to the real synced value exactly when the client actually
  * receives it, same as the value it had always read live before this round -- not frozen at
  * whatever it was during registration.
+ *
+ * <p>MINECRAFT-626 round 16 (John's implementation direction, after PR #15's riser-merge result):
+ * instead of (or alongside) merging monotonic risers after the fact, John asked for the
+ * underlying collision grid RESOLUTION itself to become a server-admin-configurable choice, same
+ * pattern as {@link #ENABLE_SLANTED_SLOPES} -- {@link #COLLISION_GRID_SIZE}, defaulting to
+ * {@value #DEFAULT_COLLISION_GRID_SIZE} ({@code 3x3}, far coarser than the old fixed {@code
+ * 16x16}). Same {@code SERVER}-type reasoning as {@link #ENABLE_SLANTED_SLOPES} applies: this
+ * changes the COLLISION shape every connected client's own movement physically experiences, so a
+ * dedicated server and its clients disagreeing on grid resolution would mean clients predicting
+ * movement against a shape different from what the server actually resolves collision with --
+ * the exact server/client mismatch {@link #ENABLE_SLANTED_SLOPES}'s own doc already explains the
+ * cost of getting wrong for the on/off switch itself. {@link #cachedCollisionGridSize} is kept
+ * current by the SAME lifecycle events (not a separate set), for the same reasons.
  */
 public final class SlantedSlopesConfig {
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.BooleanValue ENABLE_SLANTED_SLOPES;
+    public static final ModConfigSpec.IntValue COLLISION_GRID_SIZE;
+
+    /** John's round-16 default -- far coarser than the fixed {@code 16x16} grid PR #15 started from. */
+    public static final int DEFAULT_COLLISION_GRID_SIZE = 3;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -75,6 +92,18 @@ public final class SlantedSlopesConfig {
                         + "box. No new blocks, items, or IDs are added either way; this only changes the shape "
                         + "and appearance of blocks that already exist. Off by default.")
                 .define("enableSlantedSlopes", false);
+        COLLISION_GRID_SIZE = builder
+                .comment("The resolution (boxes per axis) SlantedRampShapes decomposes a slanted cell's "
+                        + "COLLISION shape into -- collision only, never the rendered slope, which is unaffected "
+                        + "by this value. Higher values track the true sloped surface more closely (smaller "
+                        + "per-box deviation) but create more, narrower boxes -- vanilla's own real step-up "
+                        + "algorithm climbs each adjacent-box riser as its own separate tick even when every "
+                        + "single riser is individually well under the 0.6-block auto-step threshold, so a very "
+                        + "fine grid can make an entity feel like it's catching on a staircase of tiny steps "
+                        + "while climbing a slope that should feel smooth (MINECRAFT-626). Lower values use "
+                        + "fewer, taller boxes -- smoother to climb, but a larger possible gap between the "
+                        + "collision shape and the rendered slope at any single point.")
+                .defineInRange("collisionGridSize", DEFAULT_COLLISION_GRID_SIZE, 1, 16);
         SPEC = builder.build();
     }
 
@@ -86,6 +115,9 @@ public final class SlantedSlopesConfig {
      */
     private static volatile boolean cachedEnabled = false;
 
+    /** The lifecycle-published value {@link #collisionGridSize} actually reads -- see this class's own doc and {@link #cachedEnabled}'s for why. */
+    private static volatile int cachedCollisionGridSize = DEFAULT_COLLISION_GRID_SIZE;
+
     private SlantedSlopesConfig() {}
 
     /**
@@ -96,6 +128,15 @@ public final class SlantedSlopesConfig {
      */
     public static boolean isEnabled() {
         return cachedEnabled;
+    }
+
+    /**
+     * The collision grid resolution (boxes per axis) {@link SlantedRampShapes} should decompose a
+     * slanted cell's COLLISION shape into right now. Safe the same way {@link #isEnabled} is --
+     * see this class's own doc.
+     */
+    public static int collisionGridSize() {
+        return cachedCollisionGridSize;
     }
 
     /** Registered on the mod event bus by {@link LayeredSlopesMod}; fires once per config, on first load. */
@@ -120,6 +161,7 @@ public final class SlantedSlopesConfig {
     public static void onUnload(ModConfigEvent.Unloading event) {
         if (isThisConfig(event.getConfig())) {
             cachedEnabled = false;
+            cachedCollisionGridSize = DEFAULT_COLLISION_GRID_SIZE;
         }
     }
 
@@ -136,6 +178,7 @@ public final class SlantedSlopesConfig {
      */
     static void refreshFromLiveSpec() {
         cachedEnabled = ENABLE_SLANTED_SLOPES.get();
+        cachedCollisionGridSize = COLLISION_GRID_SIZE.get();
     }
 
     /**
