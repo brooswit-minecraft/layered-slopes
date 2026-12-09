@@ -88,7 +88,7 @@ public final class SlantedLayeredBlockEntityRenderer implements BlockEntityRende
     }
 
     private static float cornerY(Corner corner, CornerHeights.ResolvedCorners corners) {
-        return SlantedLayeredGeometry.heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se()) / 16.0f;
+        return (float) (SlantedLayeredGeometry.heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se()) / 16.0);
     }
 
     private void renderTopFace(VertexConsumer buffer, PoseStack poseStack, CornerHeights.ResolvedCorners corners,

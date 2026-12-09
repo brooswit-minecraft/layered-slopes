@@ -61,9 +61,9 @@ import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
 public final class CornerHeights {
     private CornerHeights() {}
 
-    /** The four shared corner heights (sixteenths), or empty where that corner doesn't bridge. */
-    public record Corners(java.util.OptionalInt nw, java.util.OptionalInt ne,
-            java.util.OptionalInt sw, java.util.OptionalInt se) {
+    /** The four shared corner heights (sixteenths, possibly fractional), or empty where that corner doesn't bridge. */
+    public record Corners(java.util.OptionalDouble nw, java.util.OptionalDouble ne,
+            java.util.OptionalDouble sw, java.util.OptionalDouble se) {
     }
 
     /**
@@ -71,20 +71,19 @@ public final class CornerHeights {
      * height -- the single source of truth both the shape override and the client render model
      * read from, so the two paths can never disagree about what height a given corner actually
      * has (see MINECRAFT-621 review finding on PR #5: render and collision must share the exact
-     * same corner profile).
+     * same corner profile). {@code double}, not {@code int}: MINECRAFT-626 round 3 (John) requires
+     * the exact equal-weight mean of an all-LAYERED junction, which is not always an integral
+     * sixteenth (four participants at 4, 8, 11, 14 must resolve to exactly 9.25, not 9).
      */
-    public record ResolvedCorners(int nw, int ne, int sw, int se) {
+    public record ResolvedCorners(double nw, double ne, double sw, double se) {
     }
 
     /**
      * Resolves {@code corners} against {@code ownHeight}, the cell's own flat (non-bridged)
      * height. No clamping needed: {@link SharedCornerMath#junctionHeight} only ever returns a
-     * value that's already representable by every participant it bridged -- this cell (always a
-     * {@code dy == 0} participant in every call {@link #sample} makes) included -- so any present
-     * value here is already within this cell's own {@code [0,16]} range (MINECRAFT-626 Wroosbit
-     * review on PR #9: clamping a value that fell outside only ONE participant's own window used
-     * to silently substitute a different, non-matching value for that side instead of leaving the
-     * corner unbridged).
+     * value that's already representable by every LAYERED participant it bridged (or the fixed
+     * full/empty override value, always representable) -- this cell included -- so any present
+     * value here is already within this cell's own {@code [0,16]} range.
      */
     public static ResolvedCorners resolve(Corners corners, int ownHeight) {
         return new ResolvedCorners(
@@ -95,10 +94,18 @@ public final class CornerHeights {
     }
 
     /**
-     * Resolves a neighbor cell's eligibility/height for bridging with {@code block}'s material at
-     * {@code anchor}: it must be an instance of the exact same registered block anchored the exact
-     * same way as the center cell (so a boundary against a different material, the OTHER anchor, a
-     * non-layered full block, air or fluid is always ineligible -- see {@link SharedCornerMath.Cell}).
+     * Resolves a neighbor cell's classification for a corner touching {@code anchor}'s side:
+     * {@code Kind.LAYERED} with a known height for ANY {@link LayeredBlock} instance anchored the
+     * same way as the center cell -- MINECRAFT-626 round 3 (John): material identity is no longer
+     * a reason to exclude a participant ("exclude a layer just because of material" is explicitly
+     * disallowed); only the anchor must match, since a floor cell and a ceiling cell measure
+     * height from opposite references and can never share one corner. A {@link LayeredBlock} with
+     * the WRONG anchor classifies as {@code Kind.NEUTRAL} (contributes to neither the full/empty
+     * override nor the mean -- this specific cross-anchor-adjacency case isn't addressed by
+     * John's three-tier rule, and NEUTRAL preserves this suite's pre-round-3 "don't invent
+     * anything, fall back to flat" behavior for it). {@code Kind.EMPTY} for air, else {@code
+     * Kind.FULL} for a solid, non-empty, non-layered block -- see {@link SharedCornerMath}'s own
+     * class doc for the full three-tier precedence rule this feeds.
      */
     static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor) {
         return resolve(block, neighbor, anchor, 0);
@@ -132,11 +139,14 @@ public final class CornerHeights {
      * end, not by pattern-matching the floor case.
      */
     private static SharedCornerMath.Cell resolve(LayeredBlock block, BlockState neighbor, Anchor anchor, int dy) {
-        if (!neighbor.is(block) || neighbor.getValue(LayeredBlock.ANCHOR) != anchor) {
-            return SharedCornerMath.Cell.INELIGIBLE;
+        if (neighbor.getBlock() instanceof LayeredBlock && neighbor.getValue(LayeredBlock.ANCHOR) == anchor) {
+            int s = anchor.isCeiling() ? -1 : 1;
+            return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + s * dy * 16, s * dy * 16);
         }
-        int s = anchor.isCeiling() ? -1 : 1;
-        return SharedCornerMath.Cell.of(neighbor.getValue(LayeredBlock.LAYERS) + s * dy * 16, s * dy * 16);
+        if (neighbor.getBlock() instanceof LayeredBlock) {
+            return SharedCornerMath.Cell.NEUTRAL;
+        }
+        return neighbor.isAir() ? SharedCornerMath.Cell.EMPTY_SPACE : SharedCornerMath.Cell.FULL_BLOCK;
     }
 
     /**
@@ -157,26 +167,37 @@ public final class CornerHeights {
         return level.getBlockState(pos);
     }
 
-    /** Y offsets (in blocks, relative to the center cell) tried for a bridging neighbor, in priority order. */
-    private static final int[] NEIGHBOR_DY = {0, 1, -1};
+    /** Y offsets (in blocks, relative to the center cell) tried for a cross-Y bridging LAYERED partner, in priority order. */
+    private static final int[] CROSS_Y_DY = {1, -1};
 
     /**
-     * Resolves the neighbor column at {@code pos}'s XZ, preferring the cell at the center's own Y
-     * but also trying one block above/below (see {@link #NEIGHBOR_DY}) -- a natural terrain step
-     * routinely puts the actual touching eligible layered column at an adjacent Y, never the
-     * center's own (MINECRAFT-626: a natural four-column corner where two columns meet only
-     * because one sits a block higher/lower than the other). Returns the FIRST eligible candidate
-     * found in that order; {@link #resolve(LayeredBlock, BlockState, Anchor, int)} re-expresses
-     * its height in the center's own Y frame so it stays directly comparable regardless of which
-     * Y it was actually found at. Every candidate position goes through {@link #resolveLoadedState}
-     * first, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge, diagonal, or a
-     * different Y in the same already-loaded column alike -- is always treated as ineligible
-     * rather than read.
+     * Resolves the neighbor column at {@code pos}'s XZ. The cell actually, physically adjacent to
+     * the center (at the center's own Y) decides a FULL or EMPTY classification outright -- that's
+     * a statement about what's really touching the center at this position, never searched past.
+     * Only when the same-Y cell is {@code Kind.NEUTRAL} (most commonly: not a {@link LayeredBlock}
+     * at all is impossible here since that's FULL/EMPTY already, so in practice a wrong-anchor
+     * {@link LayeredBlock}) does this also try one block above/below (see {@link #CROSS_Y_DY}) for
+     * an eligible LAYERED partner -- a natural terrain step routinely puts the actual touching
+     * eligible layered column at an adjacent Y, never the center's own (MINECRAFT-626: a natural
+     * four-column corner where two columns meet only because one sits a block higher/lower than
+     * the other). {@link #resolve(LayeredBlock, BlockState, Anchor, int)} re-expresses a cross-Y
+     * find's height in the center's own Y frame so it stays directly comparable regardless of
+     * which Y it was actually found at. Every candidate position goes through {@link
+     * #resolveLoadedState} first, so an unloaded (or unsafe-to-synchronously-read) chunk -- edge,
+     * diagonal, or a different Y in the same already-loaded column alike -- is always treated as
+     * neutral rather than read.
      */
     private static SharedCornerMath.Cell resolveNeighbor(BlockGetter level, BlockPos pos, LayeredBlock block, Anchor anchor) {
-        for (int dy : NEIGHBOR_DY) {
-            BlockPos candidate = dy == 0 ? pos : pos.above(dy);
-            BlockState neighbor = resolveLoadedState(level, candidate);
+        BlockState sameY = resolveLoadedState(level, pos);
+        if (sameY == null) {
+            return SharedCornerMath.Cell.NEUTRAL;
+        }
+        SharedCornerMath.Cell classified = resolve(block, sameY, anchor, 0);
+        if (classified.kind() != SharedCornerMath.Kind.NEUTRAL) {
+            return classified;
+        }
+        for (int dy : CROSS_Y_DY) {
+            BlockState neighbor = resolveLoadedState(level, pos.above(dy));
             if (neighbor == null) {
                 continue;
             }
@@ -185,7 +206,7 @@ public final class CornerHeights {
                 return resolved;
             }
         }
-        return SharedCornerMath.Cell.INELIGIBLE;
+        return SharedCornerMath.Cell.NEUTRAL;
     }
 
     /**

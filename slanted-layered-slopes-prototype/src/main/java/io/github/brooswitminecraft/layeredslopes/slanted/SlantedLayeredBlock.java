@@ -138,7 +138,7 @@ public class SlantedLayeredBlock extends LayeredBlock implements EntityBlock {
         return shape.optimize();
     }
 
-    private static VoxelShape quadrantBox(int minX, int minZ, int top) {
+    private static VoxelShape quadrantBox(int minX, int minZ, double top) {
         return Block.box(minX, 0, minZ, minX + 8, top, minZ + 8);
     }
 

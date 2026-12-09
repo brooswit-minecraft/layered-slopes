@@ -52,7 +52,7 @@ public final class SlantedLayeredGeometry {
     public enum Corner { NW, NE, SE, SW }
 
     /** Which diagonal a quad with these four corner heights must always split along. */
-    public static Diagonal chooseDiagonal(int nw, int ne, int sw, int se) {
+    public static Diagonal chooseDiagonal(double nw, double ne, double sw, double se) {
         return (nw + se) <= (ne + sw) ? Diagonal.NW_SE : Diagonal.NE_SW;
     }
 
@@ -74,7 +74,7 @@ public final class SlantedLayeredGeometry {
      *
      * <p>Equivalent to {@code clockwiseVertexOrder(nw, ne, sw, se, false)}.
      */
-    public static Corner[] clockwiseVertexOrder(int nw, int ne, int sw, int se) {
+    public static Corner[] clockwiseVertexOrder(double nw, double ne, double sw, double se) {
         return clockwiseVertexOrder(nw, ne, sw, se, false);
     }
 
@@ -88,7 +88,7 @@ public final class SlantedLayeredGeometry {
      * ceiling-anchored cells sharing an edge must pick the same crease a floor pair with the same
      * heights would).
      */
-    public static Corner[] clockwiseVertexOrder(int nw, int ne, int sw, int se, boolean ceiling) {
+    public static Corner[] clockwiseVertexOrder(double nw, double ne, double sw, double se, boolean ceiling) {
         Corner[] floorOrder = chooseDiagonal(nw, ne, sw, se) == Diagonal.NW_SE
                 ? new Corner[] {Corner.NW, Corner.SW, Corner.SE, Corner.NE}
                 : new Corner[] {Corner.NE, Corner.NW, Corner.SW, Corner.SE};
@@ -111,7 +111,7 @@ public final class SlantedLayeredGeometry {
     }
 
     /** This corner's height (sixteenths) out of the four given. */
-    public static int heightOf(Corner corner, int nw, int ne, int sw, int se) {
+    public static double heightOf(Corner corner, double nw, double ne, double sw, double se) {
         return switch (corner) {
             case NW -> nw;
             case NE -> ne;
@@ -120,7 +120,65 @@ public final class SlantedLayeredGeometry {
         };
     }
 
-    public static int heightOf(Corner corner, CornerHeights.ResolvedCorners corners) {
+    public static double heightOf(Corner corner, CornerHeights.ResolvedCorners corners) {
         return heightOf(corner, corners.nw(), corners.ne(), corners.sw(), corners.se());
+    }
+
+    /**
+     * The eight perimeter points of the cap fan (see {@code SlantedLayeredBakedModel#capQuads}'s
+     * own doc for the topology this mirrors exactly): the four resolved outer corners and the
+     * four arithmetic-mean edge midpoints between them, as {@code {x, z, height}} triples in a
+     * fixed compass-ish order (SW, Smid, SE, Emid, NE, Nmid, NW, Wmid). Package-visible so {@link
+     * #heightAt} and MINECRAFT-626 round 3's collision decomposition (which must sample the exact
+     * same surface the render fan draws, never a separately-derived approximation) both walk the
+     * identical eight points -- this is the SINGLE place that geometry is defined.
+     */
+    static double[][] fanPerimeter(double nw, double ne, double sw, double se) {
+        return new double[][] {
+            {0, 1, sw}, {0.5, 1, (sw + se) / 2}, {1, 1, se}, {1, 0.5, (se + ne) / 2},
+            {1, 0, ne}, {0.5, 0, (ne + nw) / 2}, {0, 0, nw}, {0, 0.5, (nw + sw) / 2},
+        };
+    }
+
+    /**
+     * The exact cap-fan surface height at an arbitrary point {@code (x, z)} within the cell's
+     * {@code [0,1]x[0,1]} footprint -- the SAME eight-triangle umbrella fan {@code
+     * SlantedLayeredBakedModel#capQuads} renders (center at {@code ownHeight}, through the eight
+     * {@link #fanPerimeter} points), evaluated by finding which of the eight {@code (center,
+     * perimeter[i], perimeter[i+1])} triangles contains the point and barycentrically
+     * interpolating that triangle's three vertex heights. MINECRAFT-626 round 3 (Wroosbit review
+     * on PR #10): this is the single source of truth BOTH the render fan's own (already-exact,
+     * since a flat-shaded triangle's interior is linearly interpolated by the GPU, which is
+     * exactly what barycentric interpolation computes) surface and the collision shape's box
+     * decomposition must agree with -- collision sampling this exact function at its box
+     * reference points is what makes the two actually the same surface, not two independently
+     * -derived approximations that happen to be close.
+     */
+    public static double heightAt(double x, double z, double nw, double ne, double sw, double se, double ownHeight) {
+        double[][] perimeter = fanPerimeter(nw, ne, sw, se);
+        double cx = 0.5;
+        double cz = 0.5;
+        for (int i = 0; i < perimeter.length; i++) {
+            double[] a = perimeter[i];
+            double[] b = perimeter[(i + 1) % perimeter.length];
+            double[] weights = barycentricWeights(x, z, cx, cz, a[0], a[1], b[0], b[1]);
+            double eps = -1e-9;
+            if (weights[0] >= eps && weights[1] >= eps && weights[2] >= eps) {
+                return weights[0] * ownHeight + weights[1] * a[2] + weights[2] * b[2];
+            }
+        }
+        // (x, z) outside [0,1]x[0,1] (a caller bug, not a real cell position) -- fall back to the
+        // cell's own flat height rather than returning a nonsensical extrapolation.
+        return ownHeight;
+    }
+
+    /** Barycentric weights of point {@code (px,pz)} against triangle {@code (ax,az),(bx,bz),(cx,cz)}, in that order. */
+    private static double[] barycentricWeights(double px, double pz, double ax, double az,
+            double bx, double bz, double cx, double cz) {
+        double denom = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+        double wB = ((px - ax) * (cz - az) - (cx - ax) * (pz - az)) / denom;
+        double wC = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / denom;
+        double wA = 1 - wB - wC;
+        return new double[] {wA, wB, wC};
     }
 }

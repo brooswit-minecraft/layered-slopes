@@ -210,6 +210,21 @@ public final class LayeredBlockGameTests {
             int layers = 15 + delta;
             BlockState result = layered.withFloorLayerDelta(path, delta);
             helper.setBlock(relative, result);
+            // MINECRAFT-626 round 3: with Slanted enabled, an EMPTY (air) neighbor at any of the
+            // four corners (including a diagonal) now overrides that corner to zero height
+            // outright -- this test's own point is the layer-count/collision-height conversion
+            // math, not Slanted geometry, so surround with the SAME material at the SAME height
+            // on all eight sides to keep every corner purely LAYERED (average of matching
+            // heights == that same height, leaving the assertion below valid regardless of
+            // whether Slanted is enabled).
+            if (delta != 0) {
+                for (BlockPos neighborPos : new BlockPos[] {
+                    relative.north(), relative.south(), relative.east(), relative.west(),
+                    relative.north().east(), relative.north().west(), relative.south().east(), relative.south().west(),
+                }) {
+                    helper.setBlock(neighborPos, result);
+                }
+            }
             BlockState placed = helper.getLevel().getBlockState(absolute);
             if (delta != 0) {
                 helper.assertTrue(placed.is(layered) && placed.getValue(LayeredBlock.LAYERS) == layers
@@ -222,4 +237,5 @@ public final class LayeredBlockGameTests {
         }
         helper.succeed();
     }
+
 }
