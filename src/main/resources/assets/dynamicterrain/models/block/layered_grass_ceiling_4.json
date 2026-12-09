@@ -1,5 +1,6 @@
 {
   "parent": "minecraft:block/block",
+  "ambientocclusion": false,
   "textures": {
     "all": "minecraft:block/dirt",
     "particle": "minecraft:block/dirt"

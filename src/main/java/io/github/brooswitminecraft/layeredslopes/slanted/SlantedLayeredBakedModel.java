@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.layeredslopes.slanted;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import javax.annotation.Nullable;
@@ -88,10 +89,17 @@ public final class SlantedLayeredBakedModel implements BakedModel {
             // cull face and must always render regardless of neighbors. Returning our directional
             // quads again there, on top of their own per-direction calls, rendered them TWICE and
             // made the null-bucket copy immune to neighbor culling (a real, reviewed defect on
-            // this PR's first head -- see MINECRAFT-625 PR #7 review). Delegate to the original
-            // model's own null bucket instead, which is empty for every stock layered-block model
-            // (a plain full cube), exactly matching this model having nothing uncullable to add.
-            case DELEGATE_NULL -> original.getQuads(state, null, rand, data, renderType);
+            // this PR's first head -- see MINECRAFT-625 PR #7 review). The null bucket is NOT
+            // always empty for a stock layered-block model, though (MINECRAFT-626 finding): a
+            // model with a face that has no "cullface" in its JSON -- e.g. the tinted top, base
+            // side, and overlay side faces of layered_grass_floor_N.json -- bakes that face into
+            // this null bucket instead of its own directional bucket, even though the baked quad
+            // still carries a real geometric Direction. Delegating that whole bucket unchanged (as
+            // before) left the stock flat top/side/overlay quads rendering underneath/over this
+            // model's generated ramp geometry at the same time -- the stippled-seam/z-fighting
+            // symptom. Filter it down to only the faces this model has no generated replacement
+            // for.
+            case DELEGATE_NULL -> unreplacedNullBucketQuads(state, rand, data, renderType, ceiling);
             case DELEGATE_FLAT, DELEGATE_OTHER -> original.getQuads(state, side, rand, data, renderType);
             case GENERATED_CAP -> capQuads(state, rand, corners, ceiling, renderType);
             case GENERATED_SIDE -> sideQuads(state, rand, corners, ceiling, side, renderType);
@@ -167,19 +175,67 @@ public final class SlantedLayeredBakedModel implements BakedModel {
     }
 
     /**
-     * Whatever sprite/tint the stock flat model already resolves for {@code direction}'s face,
-     * reused as-is (no new texture assets) -- falls back to the particle icon/no tint if this
-     * block's stock model happens to carry no quad for that direction.
+     * The stock flat model's own {@code null}-bucket quads that this model has no generated
+     * replacement for -- i.e. every face EXCEPT the reshaped cap and the four reshaped sides,
+     * which this model regenerates itself from {@code corners} (see {@link #capQuads}/{@link
+     * #sideQuads}). See the MINECRAFT-626 finding on {@link #getQuads(BlockState, Direction,
+     * RandomSource, ModelData, RenderType)}'s {@code DELEGATE_NULL} case: a stock quad with no
+     * "cullface" in its model JSON (e.g. layered grass's tinted top/side/overlay faces) bakes into
+     * this null bucket keyed by its own real {@link BakedQuad#getDirection()}, not by which {@code
+     * getQuads(..., direction, ...)} call retrieved it -- so simply forwarding the WHOLE bucket
+     * left those flat faces rendering underneath/over this model's generated ramp geometry.
      */
-    private BakedQuad referenceQuad(BlockState state, RandomSource rand, Direction direction) {
-        List<BakedQuad> quads = original.getQuads(state, direction, rand);
-        return quads.isEmpty() ? null : quads.get(0);
+    private List<BakedQuad> unreplacedNullBucketQuads(BlockState state, RandomSource rand, ModelData data,
+            @Nullable RenderType renderType, boolean ceiling) {
+        Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
+        List<BakedQuad> stock = original.getQuads(state, null, rand, data, renderType);
+        List<BakedQuad> kept = new ArrayList<>(stock.size());
+        for (BakedQuad quad : stock) {
+            Direction face = quad.getDirection();
+            if (face != capFace && !face.getAxis().isHorizontal()) {
+                kept.add(quad);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Every stock quad -- across BOTH the {@code direction}-specific bucket and the null/unculled
+     * bucket -- that actually, geometrically faces {@code direction} (per {@link
+     * BakedQuad#getDirection()}), reused as-is for sprite/tint (no new texture assets). A stock
+     * cube face commonly bakes into its matching directional bucket (e.g. a plain block's side),
+     * but a face with no "cullface" in its model JSON bakes into the null bucket instead, keyed
+     * only by its own geometric direction -- confirmed for layered grass's top/side/overlay faces
+     * (MINECRAFT-626: {@code assets/.../layered_grass_floor_*.json} has no {@code cullface} on
+     * any of those). Checking the directional bucket alone (the pre-fix behavior) found nothing
+     * for grass and fell back to the particle icon -- the dirt-triangle/wrong-sprite symptom.
+     * Grass's side also has TWO quads facing a given horizontal direction (a base pass and a
+     * tinted overlay pass): both are returned here, in stock order, so a caller can regenerate
+     * BOTH passes at the new ramp geometry instead of only the first one found.
+     */
+    private List<BakedQuad> referenceQuads(BlockState state, RandomSource rand, Direction direction) {
+        List<BakedQuad> matches = new ArrayList<>();
+        for (BakedQuad quad : original.getQuads(state, direction, rand)) {
+            if (quad.getDirection() == direction) {
+                matches.add(quad);
+            }
+        }
+        if (!matches.isEmpty()) {
+            return matches;
+        }
+        for (BakedQuad quad : original.getQuads(state, null, rand)) {
+            if (quad.getDirection() == direction) {
+                matches.add(quad);
+            }
+        }
+        return matches;
     }
 
     private List<BakedQuad> capQuads(BlockState state, RandomSource rand, CornerHeights.ResolvedCorners corners,
             boolean ceiling, @Nullable RenderType renderType) {
         Direction capFace = ceiling ? Direction.DOWN : Direction.UP;
-        BakedQuad reference = referenceQuad(state, rand, capFace);
+        List<BakedQuad> references = referenceQuads(state, rand, capFace);
+        BakedQuad reference = references.isEmpty() ? null : references.get(0);
         TextureAtlasSprite sprite = reference != null ? reference.getSprite() : original.getParticleIcon();
         int tintIndex = reference != null ? reference.getTintIndex() : -1;
 
@@ -206,18 +262,20 @@ public final class SlantedLayeredBakedModel implements BakedModel {
     }
 
     /**
-     * One planar quad for {@code direction}'s side face, running from the flat reference edge
-     * (floor y=0 for a floor-anchored cell, ceiling y=1 for a ceiling-anchored one) to the two
-     * shared corner heights at that edge -- always planar since one edge is a fixed constant and
-     * the other is a straight line between two points, mirroring {@code
-     * SlantedLayeredBlockEntityRenderer#renderSideFace} from the MINECRAFT-621 prototype.
+     * One planar quad per reference pass found for {@code direction}'s side face (see {@link
+     * #referenceQuads}), running from the flat reference edge (floor y=0 for a floor-anchored
+     * cell, ceiling y=1 for a ceiling-anchored one) to the two shared corner heights at that edge
+     * -- always planar since one edge is a fixed constant and the other is a straight line
+     * between two points, mirroring {@code SlantedLayeredBlockEntityRenderer#renderSideFace} from
+     * the MINECRAFT-621 prototype. Most layered materials have exactly one reference pass (their
+     * one side texture); layered grass has two -- its base side texture AND its separately tinted
+     * overlay (see {@code layered_grass_floor_N.json}) -- and MINECRAFT-626 requires preserving
+     * both passes (and their own tint/alpha) at the new ramp geometry, the same way the stock
+     * model stacks them at the flat one. When no reference is found at all, generate the single
+     * particle-icon fallback the pre-existing code used, rather than silently generating nothing.
      */
     private List<BakedQuad> sideQuads(BlockState state, RandomSource rand, CornerHeights.ResolvedCorners corners,
             boolean ceiling, Direction direction, @Nullable RenderType renderType) {
-        BakedQuad reference = referenceQuad(state, rand, direction);
-        TextureAtlasSprite sprite = reference != null ? reference.getSprite() : original.getParticleIcon();
-        int tintIndex = reference != null ? reference.getTintIndex() : -1;
-
         Corner leftTop;
         Corner rightTop;
         switch (direction) {
@@ -238,6 +296,21 @@ public final class SlantedLayeredBakedModel implements BakedModel {
         float nx = direction.getStepX();
         float nz = direction.getStepZ();
 
+        List<BakedQuad> references = referenceQuads(state, rand, direction);
+        if (references.isEmpty()) {
+            return List.of(sideQuad(original.getParticleIcon(), -1, direction, nx, nz,
+                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY));
+        }
+        List<BakedQuad> quads = new ArrayList<>(references.size());
+        for (BakedQuad reference : references) {
+            quads.add(sideQuad(reference.getSprite(), reference.getTintIndex(), direction, nx, nz,
+                    leftX, leftZ, leftY, rightX, rightZ, rightY, flatY));
+        }
+        return quads;
+    }
+
+    private static BakedQuad sideQuad(TextureAtlasSprite sprite, int tintIndex, Direction direction, float nx, float nz,
+            float leftX, float leftZ, float leftY, float rightX, float rightZ, float rightY, float flatY) {
         QuadBakingVertexConsumer consumer = new QuadBakingVertexConsumer();
         consumer.setDirection(direction);
         consumer.setSprite(sprite);
@@ -248,7 +321,7 @@ public final class SlantedLayeredBakedModel implements BakedModel {
         vertex(consumer, sprite, rightX, flatY, rightZ, 1f, 1f, nx, 0f, nz);
         vertex(consumer, sprite, rightX, rightY, rightZ, 1f, 0f, nx, 0f, nz);
         vertex(consumer, sprite, leftX, leftY, leftZ, 0f, 0f, nx, 0f, nz);
-        return List.of(consumer.bakeQuad());
+        return consumer.bakeQuad();
     }
 
     private static void vertex(QuadBakingVertexConsumer consumer, TextureAtlasSprite sprite,

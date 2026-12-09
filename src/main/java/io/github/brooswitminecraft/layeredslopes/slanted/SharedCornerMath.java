@@ -87,14 +87,14 @@ public final class SharedCornerMath {
      * this corner -- so this returns empty (preserve stock profile)
      * rather than inventing a slope from one sample.
      *
-     * <p>Exactly two eligible cells that are diagonal to EACH OTHER (not edge-adjacent) must
-     * also stay unbridged, even though two is normally enough to average: two cells that only
-     * touch at this single corner point (with the two cells that would actually connect them
-     * edge-wise both ineligible/air) share no real edge here, so bridging them would smooth a
-     * slope across what is actually a gap (MINECRAFT-621 review: "diagonal-only 4/12 layers
-     * currently average to 8 across air"). If a THIRD cell is also eligible -- completing a
-     * connected L of three mutually edge-touching cells -- this is no longer the diagonal-only
-     * case and bridges normally like any other 3-or-4-eligible junction.
+     * <p>Exactly two eligible cells that are diagonal to EACH OTHER (not edge-adjacent) DO
+     * bridge to one identical vertex height, the same averaging as any other 2-eligible
+     * junction -- per John's MINECRAFT-626 acceptance requirement: "At a grid vertex, eligible
+     * layered blocks that touch that point should resolve one identical vertex height, including
+     * a pair that touches only diagonally when the other two cells are absent." This reverses the
+     * MINECRAFT-621 review's original "diagonal-only 4/12 layers currently average to 8 across
+     * air" carve-out; the two cells still only meet at this single corner point, but the vertex
+     * they share must now agree rather than fork into two different heights.
      */
     public static OptionalInt junctionHeight(Cell nw, Cell ne, Cell sw, Cell se) {
         int count = 0;
@@ -113,16 +113,6 @@ public final class SharedCornerMath {
         if (count < 2 || (max - min) > MAX_BRIDGE_DELTA) {
             return OptionalInt.empty();
         }
-        if (count == 2 && isDiagonalOnlyPair(nw, ne, sw, se)) {
-            return OptionalInt.empty();
-        }
         return OptionalInt.of(Math.round(sum / (float) count));
-    }
-
-    /** True when exactly one of this junction's two diagonal pairs is eligible and nothing else. */
-    private static boolean isDiagonalOnlyPair(Cell nw, Cell ne, Cell sw, Cell se) {
-        boolean nwSeOnly = nw.eligible() && se.eligible() && !ne.eligible() && !sw.eligible();
-        boolean neSwOnly = ne.eligible() && sw.eligible() && !nw.eligible() && !se.eligible();
-        return nwSeOnly || neSwOnly;
     }
 }
