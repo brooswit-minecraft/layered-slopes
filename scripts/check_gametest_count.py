@@ -25,7 +25,10 @@ class RuntimeEvidenceError(ValueError):
     """The GameTest log cannot prove a complete, non-trivial run."""
 
 
-EXPECTED_REQUIRED_TEST_COUNT = 5  # Includes the real dirt-path conversion/collision regression.
+EXPECTED_REQUIRED_TEST_COUNT = 6  # Includes the real dirt-path conversion/collision regression and
+# MINECRAFT-626 round 9's solid-full-cube-vs-non-solid corner classification regression (requires
+# a real registered Block/BlockState with real vanilla material properties -- e.g. telling bamboo
+# apart from stone -- which round 8 already confirmed cannot be done in a no-boot unit test).
 
 
 def verify_runtime_log(log_text):

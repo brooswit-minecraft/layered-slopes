@@ -18,12 +18,17 @@ import io.github.brooswitminecraft.layeredslopes.LayerMath;
  * <p>MINECRAFT-626 round 3 (John, acceptance updates): a corner's shared height now follows a
  * three-tier precedence rule, not a plain average of whatever happens to be eligible:
  * <ol>
- *   <li>{@link Kind#FULL} wins outright: if ANY of the four touching cells is a solid, non-empty,
- *       non-layered block, every layered participant at this corner resolves to full height
- *       (16 sixteenths, in each participant's own local frame) -- this wins even when another
- *       touching cell is {@link Kind#EMPTY} (John: "FULL wins when the same corner also touches
- *       empty space").</li>
- *   <li>Else {@link Kind#EMPTY} wins: if ANY touching cell is empty (air), every layered
+ *   <li>{@link Kind#FULL} wins outright: if ANY of the four touching cells is a SOLID, FULL-CUBE,
+ *       non-layered block (e.g. stone, dirt, ordinary full grass -- NOT bamboo, flowers, tall
+ *       grass, torches, or any other non-full-cube block; see {@link CornerHeights}'s own
+ *       classification doc for the round-9 correction here, John: "only solid, full-block
+ *       non-layered neighbors force full height"), every layered participant at this corner
+ *       resolves to full height (16 sixteenths, in each participant's own local frame) -- this
+ *       wins even when another touching cell is {@link Kind#EMPTY} (John: "FULL wins when the
+ *       same corner also touches empty space").</li>
+ *   <li>Else {@link Kind#EMPTY} wins: if ANY touching cell is empty -- air, OR any non-solid/
+ *       non-full-cube block (bamboo, flowers, tall grass, torches, etc. -- same tier as air, not
+ *       an exhaustive list, the actual test is "not a full solid cube") -- every layered
  *       participant resolves to zero height (0 sixteenths, local).</li>
  *   <li>Else (every touching cell is {@link Kind#LAYERED}, or {@link Kind#NEUTRAL} --see that
  *       constant's own doc): the ordinary equal-weight arithmetic mean of the LAYERED
@@ -68,8 +73,8 @@ public final class SharedCornerMath {
      * to know each LAYERED participant's own valid window, not just the shared candidate value.
      * {@code height} and {@code windowLow} always shift by the exact SAME signed amount (both
      * {@code +dy*16} for a floor neighbor, both {@code -dy*16} for a ceiling one -- see {@link
-     * CornerHeights#resolve(LayeredBlock, BlockState, Anchor, int)} for the derivation of why the
-     * sign depends on the anchor). The validated {@code height} range below is widened
+     * CornerHeights#resolve(LayeredBlock, BlockState, Anchor, BlockGetter, BlockPos, int)} for the
+     * derivation of why the sign depends on the anchor). The validated {@code height} range below is widened
      * accordingly (one block of shift, plus {@link #MAX_BRIDGE_DELTA}'s own margin) -- still a
      * sanity bound against genuine nonsense, not the tight {@code [MIN_LAYERS, MAX_LAYERS]}
      * invariant a same-Y value always satisfies. {@code height}/{@code windowLow} are meaningless
@@ -90,9 +95,9 @@ public final class SharedCornerMath {
         /** @deprecated kept as an alias for {@link #NEUTRAL} -- pre-round-3 call sites and tests used this name. */
         @Deprecated
         public static final Cell INELIGIBLE = NEUTRAL;
-        /** A solid, non-empty, non-layered block -- wins the corner outright (see class doc). */
+        /** A solid, FULL-CUBE, non-layered block -- wins the corner outright (see class doc). */
         public static final Cell FULL_BLOCK = new Cell(Kind.FULL, 0, 0);
-        /** Empty (air) -- wins the corner unless a {@link #FULL_BLOCK} is also present (see class doc). */
+        /** Air OR any non-solid/non-full-cube block -- wins the corner unless a {@link #FULL_BLOCK} is also present (see class doc). */
         public static final Cell EMPTY_SPACE = new Cell(Kind.EMPTY, 0, 0);
 
         private static final int SHIFTED_BOUND = 16 + MAX_BRIDGE_DELTA;
