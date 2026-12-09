@@ -14,10 +14,13 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
+
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedSlopesConfig;
 
 /**
  * Entry point and registry for the layered block family, extracted from Dynamic Terrain
@@ -151,6 +154,12 @@ public class LayeredSlopesMod {
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
         modEventBus.addListener(this::addCreative);
+        // MINECRAFT-625: opt-in switch for in-place slanted reshaping of the blocks above.
+        // Must be SERVER (not COMMON): NeoForge's ConfigSync only transmits SERVER-type configs
+        // to connecting clients, so this is the only registration that keeps a dedicated client's
+        // rendering in agreement with the server's authoritative collision shaping -- see
+        // SlantedSlopesConfig's class doc and PR #7 review (second round).
+        modContainer.registerConfig(ModConfig.Type.SERVER, SlantedSlopesConfig.SPEC);
         LOGGER.info("Layered Slopes loaded");
     }
 

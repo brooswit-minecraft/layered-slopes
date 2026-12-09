@@ -10,6 +10,23 @@ import org.junit.jupiter.api.Test;
 
 import io.github.brooswitminecraft.layeredslopes.slanted.SharedCornerMath.Cell;
 
+/**
+ * Moved into the root {@code layeredslopes} module for MINECRAFT-625 (the
+ * MINECRAFT-621-prototype origin of {@link SharedCornerMath} is now this exact class, reused by
+ * both the root module and the {@code slanted-layered-slopes-prototype} companion that depends on
+ * it) -- unchanged otherwise.
+ *
+ * <p>{@link SharedCornerMath} is deliberately anchor-agnostic: a {@link Cell}'s height is just a
+ * number, with no notion of whether it came from a floor-anchored cell's top or a
+ * ceiling-anchored cell's underside (see {@link CornerHeights}, which is what actually enforces
+ * "only bridge with a neighbor sharing this cell's own anchor"). So every scenario below -- the
+ * midpoint, shared-edge agreement, mixed corners, gaps, and steep-boundary cases MINECRAFT-625
+ * also asks to be covered for the new ceiling/underside case -- already covers BOTH anchors at
+ * once: the exact same {@link Cell}/height values this test feeds in are what {@link
+ * CornerHeights} would supply for a ceiling-anchored junction too. {@link
+ * SlantedLayeredGeometryTest} separately covers the one place the two anchors actually diverge:
+ * which way the resulting triangle's geometric normal faces.
+ */
 class SharedCornerMathTest {
 
     @Test
@@ -36,7 +53,7 @@ class SharedCornerMathTest {
 
     @Test
     void junctionWithOneIneligibleNeighborDerivesFromTheRemainingEligibleCellsOnly() {
-        // sw is a non-companion full block / ceiling layer / anything ineligible: excluded entirely.
+        // sw is a non-companion full block / the OTHER anchor / anything ineligible: excluded entirely.
         OptionalInt result = SharedCornerMath.junctionHeight(Cell.of(8), Cell.of(10), Cell.INELIGIBLE, Cell.of(12));
         assertTrue(result.isPresent());
         assertEquals(Math.round((8 + 10 + 12) / 3.0f), result.getAsInt());
@@ -52,7 +69,8 @@ class SharedCornerMathTest {
 
     @Test
     void gapOrAirNeighborDoesNotBridge() {
-        // A straight edge against air/a gap is simply ineligible on that side.
+        // A straight edge against air/a gap is simply ineligible on that side -- true whether this
+        // cell is floor- or ceiling-anchored.
         assertFalse(SharedCornerMath.edgeMidpoint(Cell.of(8), Cell.INELIGIBLE).isPresent());
         assertFalse(SharedCornerMath.junctionHeight(
                 Cell.of(8), Cell.INELIGIBLE, Cell.INELIGIBLE, Cell.INELIGIBLE).isPresent());
@@ -60,7 +78,8 @@ class SharedCornerMathTest {
 
     @Test
     void fullBlockBoundaryOrActualCliffDoesNotBridge() {
-        // 16 (a full-height neighbor) vs 1 (a single thin layer): a real cliff, not a slope.
+        // 16 (a full-height neighbor) vs 1 (a single thin layer): a real cliff, not a slope -- for a
+        // ceiling cell this is a steep boundary in hang-depth, same arithmetic either way.
         assertFalse(SharedCornerMath.edgeMidpoint(Cell.of(16), Cell.of(1)).isPresent());
         assertFalse(SharedCornerMath.junctionHeight(Cell.of(16), Cell.of(16), Cell.of(1), Cell.of(1)).isPresent());
     }

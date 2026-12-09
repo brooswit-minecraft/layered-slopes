@@ -20,6 +20,10 @@ import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import io.github.brooswitminecraft.layeredslopes.slanted.CornerHeights;
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedRampShapes;
+import io.github.brooswitminecraft.layeredslopes.slanted.SlantedSlopesConfig;
+
 /**
  * A 1/16-height layered block. Floor-anchored layers grow upward from the
  * bottom of the cell; ceiling-anchored layers grow downward from the top.
@@ -29,6 +33,16 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * subclass for that (MINECRAFT-617), so this base class stays the one a
  * consumer like Dynamic Terrain or Smooth Slopes depends on without
  * pulling in that reactive behavior as part of the type itself.
+ *
+ * <p>MINECRAFT-625: when {@link SlantedSlopesConfig#isEnabled()}, every block of this type (and
+ * its subclasses {@link GravityLayeredBlock}/{@link LayeredGrassBlock}) bridges shared corner
+ * heights with touching eligible neighbors of the exact same registered block and anchor,
+ * reshaping its collision (and, client-side, its render) into a slope -- see {@code
+ * CornerHeights}/{@code SharedCornerMath}/{@code SlantedLayeredGeometry}, reused/ported in place
+ * from the MINECRAFT-621 prototype's separate {@code SlantedLayeredBlock}, which added a whole
+ * new registered block instead of altering these existing ones. No block ID, material, layer
+ * count, or save-file format changes either way -- this only changes {@link #getShape}/{@link
+ * #getCollisionShape}'s result (and the client's render model) for an existing state.
  */
 public class LayeredBlock extends Block {
     public static final MapCodec<LayeredBlock> CODEC = simpleCodec(LayeredBlock::new);
@@ -38,7 +52,16 @@ public class LayeredBlock extends Block {
     private static final VoxelShape[][] SHAPES = buildShapes();
 
     public LayeredBlock(Properties properties) {
-        super(properties);
+        // dynamicShape() is load-bearing, not cosmetic, once slanted reshaping is enabled: without
+        // it vanilla's BlockBehaviour.Cache precomputes and permanently caches getCollisionShape()'s
+        // result ONCE per BlockState using EmptyBlockGetter/BlockPos.ZERO (see
+        // BlockBehaviour.BlockStateBase.Cache) -- i.e. with no real neighbors, so every position
+        // would silently get the same always-isolated, never-bridged flat shape forever, regardless
+        // of this cell's actual live neighbors (same finding the MINECRAFT-621 prototype's
+        // SlantedLayeredBlock hit on PR #5). Applied unconditionally here (not gated on the config)
+        // since the config can change at runtime without re-registering blocks; the cost is one
+        // fewer per-state cache hit when the feature is off, not a correctness issue.
+        super(properties.dynamicShape());
         registerDefaultState(stateDefinition.any().setValue(LAYERS, LayerMath.MIN_LAYERS).setValue(ANCHOR, Anchor.FLOOR));
     }
 
@@ -96,16 +119,50 @@ public class LayeredBlock extends Block {
 
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        return shapeOf(state);
+        return slantedOrFlatShape(state, level, pos);
     }
 
     @Override
     protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        return shapeOf(state);
+        return slantedOrFlatShape(state, level, pos);
+    }
+
+    /**
+     * {@link #getShape}/{@link #getCollisionShape} share this: the stock flat per-layer-count box
+     * unless MINECRAFT-625's slanted reshaping is enabled, in which case this cell's shape bridges
+     * shared corner heights with its live neighbors (see {@link #resolvedCorners}).
+     */
+    private VoxelShape slantedOrFlatShape(BlockState state, BlockGetter level, BlockPos pos) {
+        if (!SlantedSlopesConfig.isEnabled()) {
+            return shapeOf(state);
+        }
+        return SlantedRampShapes.build(state.getValue(ANCHOR), resolvedCorners(state, level, pos));
+    }
+
+    /**
+     * The resolved corner heights this cell's shape is built from, for {@code pos} and its live
+     * neighbors right now. Exposed (not just inlined into {@link #slantedOrFlatShape}) so the
+     * client render model and tests can read the exact same values a collision check at this
+     * position would -- the single shared-corner profile both render and collision must agree on
+     * (MINECRAFT-621 review finding on PR #5, equally true of this in-place generalization).
+     */
+    public CornerHeights.ResolvedCorners resolvedCorners(BlockState state, BlockGetter level, BlockPos pos) {
+        int ownHeight = state.getValue(LAYERS);
+        CornerHeights.Corners corners = CornerHeights.sample(level, pos, this, state);
+        return CornerHeights.resolve(corners, ownHeight);
     }
 
     @Override
     protected boolean useShapeForLightOcclusion(BlockState state) {
+        // Deliberately NOT gated on SlantedSlopesConfig: vanilla's BlockBehaviour.BlockStateBase
+        // constructor calls this eagerly, once per state, at block REGISTRATION time (confirmed
+        // live -- a real runGameTestServer boot crashed here with "Cannot get config value before
+        // config is loaded", since RegisterEvent fires well before common configs are loaded). A
+        // config read here is simply never safe, unlike getShape/getCollisionShape above (both
+        // read lazily, per query, long after the game has finished loading). Always true, same as
+        // every layered block before MINECRAFT-625 -- a config-off-by-default perf/lighting nuance
+        // when slanted mode is enabled (the cached occlusion value then reflects the flat shape,
+        // not the live slanted one), never a correctness break.
         return true;
     }
 

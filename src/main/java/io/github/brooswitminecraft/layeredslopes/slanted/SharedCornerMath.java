@@ -5,21 +5,25 @@ import java.util.OptionalInt;
 import io.github.brooswitminecraft.layeredslopes.LayerMath;
 
 /**
- * Pure arithmetic for a shared corner height between floor-anchored layered
- * cells, free of Minecraft types so it can be unit tested without
- * bootstrapping the game (same reason {@link LayerMath} is kept
- * Minecraft-free). Heights are in sixteenths of a block, matching
- * {@code LayeredBlock.LAYERS}.
+ * Pure arithmetic for a shared corner height between two layered cells anchored the same way
+ * (both floor, or both ceiling), free of Minecraft types so it can be unit tested without
+ * bootstrapping the game (same reason {@link LayerMath} is kept Minecraft-free). Heights are in
+ * sixteenths of a block, matching {@code LayeredBlock.LAYERS}.
+ *
+ * <p>Moved into the root {@code layeredslopes} module for MINECRAFT-625 from its MINECRAFT-621
+ * origin in the {@code slanted-layered-slopes-prototype} companion subproject -- unchanged,
+ * since this arithmetic was already anchor-agnostic (it only ever reasons about already-resolved
+ * eligibility/height pairs a caller supplies, see {@link CornerHeights}).
  *
  * <p>A corner is shared by up to four touching cells (two at a straight
  * edge, four at an interior junction). Each cell is either "eligible" --
- * a floor-anchored instance of the companion block, with a known layer
- * height -- or not. An ineligible cell never contributes a height: that
- * covers ceiling-anchored layers, non-companion blocks (including ordinary
- * full blocks), air/fluid gaps, and anything else the caller didn't resolve
- * to a real height. Everything here only ever reasons about the already-
- * resolved booleans/heights a caller supplies; it never touches a world,
- * so it can never force a chunk load.
+ * an instance of the companion block anchored the way the caller asked
+ * about, with a known layer height -- or not. An ineligible cell never
+ * contributes a height: that covers the OTHER anchor, non-companion
+ * blocks (including ordinary full blocks), air/fluid gaps, and anything
+ * else the caller didn't resolve to a real height. Everything here only
+ * ever reasons about the already-resolved booleans/heights a caller
+ * supplies; it never touches a world, so it can never force a chunk load.
  */
 public final class SharedCornerMath {
     private SharedCornerMath() {}
