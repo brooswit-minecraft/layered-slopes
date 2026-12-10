@@ -67,19 +67,27 @@ import io.github.brooswitminecraft.layeredslopes.Anchor;
  *       unbridged ground, or four neighbors that all happen to resolve to the exact same height)
  *       skips grid construction ENTIRELY and returns a single full-footprint box -- the common
  *       case of flat, unbridged terrain pays none of this class's cost at all.</li>
- *   <li>Otherwise the grid resolution is {@link SlantedSlopesConfig#collisionGridSize} (round 16
- *       -- a single server-admin-configurable value applied uniformly, replacing an earlier
- *       spread-adaptive {@link #LOW_GRID}/{@link #HIGH_GRID} choice; see that config's own doc).
- *       Within whichever grid results, consecutive boxes along a row
- *       whose height stays within {@link #MAX_MERGED_RISER_SIXTEENTHS} of each other (an exact
- *       tie, common even within an uneven configuration since {@link
- *       SlantedLayeredGeometry#heightAt} is locally planar within each of the fan's eight
- *       triangles, is just the zero-tolerance case of this same rule -- see {@link
- *       #MAX_MERGED_RISER_SIXTEENTHS}'s own doc for round 15's reason this merge is no longer
- *       exact-tie-only) are merged into one wider box before the union, cutting the number of
- *       {@code Shapes.joinUnoptimized} calls {@code optimize()} must later simplify AND (round
- *       15) the number of distinct riser boundaries a climbing entity's real step-up resolution
- *       has to cross one tick at a time.</li>
+ *   <li>Otherwise the grid resolution is {@link SlantedSlopesConfig#collisionGridSize} (round 16)
+ *       for the common case, replacing the earlier spread-adaptive {@link #LOW_GRID}/{@link
+ *       #HIGH_GRID} choice -- but round 17 escalates ONE cell past that configured value, via
+ *       {@link #effectiveGrid}, when that cell's own spread would otherwise exceed {@link
+ *       #FIDELITY_GUARD_SIXTEENTHS}; see that method's own doc. The grid is therefore PER-CELL
+ *       adaptive, not applied uniformly to every cell. Within whichever grid results, consecutive
+ *       boxes along a row whose height stays within a merge tolerance of each other are merged
+ *       into one wider box before the union, cutting the number of {@code
+ *       Shapes.joinUnoptimized} calls {@code optimize()} must later simplify -- round 15 widened
+ *       this tolerance (see {@link #MAX_MERGED_RISER_SIXTEENTHS}'s own doc) specifically to also
+ *       cut the number of distinct riser boundaries a climbing entity's real step-up resolution
+ *       has to cross one tick at a time, but {@link #buildUncached}'s own production call passes
+ *       {@code mergeTolerance=0.0}, not {@link #MAX_MERGED_RISER_SIXTEENTHS} -- round 15's widened
+ *       merge is NOT active in the real collision path today (round 17/18: the per-cell adaptive
+ *       grid fixes the real step-up stutter on its own, and the widened merge was found to
+ *       actively worsen an escalated cell's own fidelity rather than merely being unneeded, so
+ *       production no longer relies on it). Only the zero-tolerance case -- an exact tie, common
+ *       even within an uneven configuration since {@link SlantedLayeredGeometry#heightAt} is
+ *       locally planar within each of the fan's eight triangles -- still merges in the real path;
+ *       {@link #buildWithGrid}'s {@code mergeTolerance} parameter lets tests exercise the wider
+ *       round-15 behavior directly for comparison, but production does not.</li>
  * </ol>
  *
  * <p>{@link LayeredBlock#getShape} (light occlusion, the block-outline cosmetic box, and similar
@@ -101,16 +109,18 @@ public final class SlantedRampShapes {
 
     /**
      * MINECRAFT-626 round 16: {@link #buildUncached} no longer chooses between these two based on
-     * {@link #spread}/{@link #LOW_SPREAD_THRESHOLD} -- the grid is now a single server-admin-
-     * configurable value ({@link SlantedSlopesConfig#collisionGridSize}, default {@value
-     * SlantedSlopesConfig#DEFAULT_COLLISION_GRID_SIZE}) applied uniformly, chosen for the real
-     * server/client collision-shape agreement reasons that config's own doc explains, not
-     * per-cell. Kept (not deleted) as named reference points for the OLD fixed sizes round
-     * 3/4 measured and chose between -- {@code CollisionStepHeightTest} still exercises them
-     * directly to bound raw (pre-merge) per-sample step size at those two specific resolutions.
+     * {@link #spread}/{@link #LOW_SPREAD_THRESHOLD} -- the grid is now {@link
+     * SlantedSlopesConfig#collisionGridSize} (default {@value
+     * SlantedSlopesConfig#DEFAULT_COLLISION_GRID_SIZE}) for the common case, chosen for the real
+     * server/client collision-shape agreement reasons that config's own doc explains. Round 17
+     * added a PER-CELL escalation on top ({@link #effectiveGrid}), so the grid actually used is
+     * no longer uniform across every cell either, just configured-by-default. Kept (not deleted)
+     * as named reference points for the OLD fixed sizes round 3/4 measured and chose between --
+     * {@code CollisionStepHeightTest} still exercises them directly to bound raw (pre-merge)
+     * per-sample step size at those two specific resolutions.
      */
     public static final int LOW_GRID = 4;
-    /** See {@link #LOW_GRID}'s own doc -- the OLD default for a configuration steeper than {@link #LOW_SPREAD_THRESHOLD}, before round 16 made the grid uniformly configurable. */
+    /** See {@link #LOW_GRID}'s own doc -- the OLD default for a configuration steeper than {@link #LOW_SPREAD_THRESHOLD}, before round 16 made the grid configurable (and round 17 made it per-cell adaptive on top of that). */
     public static final int HIGH_GRID = 16;
     /**
      * See {@link #LOW_GRID}'s own doc -- no longer read by {@link #buildUncached} since round 16,
@@ -166,6 +176,17 @@ public final class SlantedRampShapes {
      * control) and {@code CollisionMergeDeviationTest} (the deviation measurement) for these
      * numbers as permanent, enforced regressions, not just this comment's record of how the
      * constant was chosen.
+     *
+     * <p>MINECRAFT-626 round 17/18: this value is no longer what the real production collision
+     * path builds with -- {@link #buildUncached} calls {@link #buildWithGrid} with {@code
+     * mergeTolerance=0.0}, not this constant, because a later measurement found this widened
+     * merge actively WORSENS fidelity once a cell has been escalated past the configured grid
+     * (see {@link #effectiveGrid}'s own doc), not merely "unneeded" at the coarse default. This
+     * constant, and the 17-tick/2.0-sixteenth numbers above, describe round 15's own
+     * now-superseded fix as it was measured at the time -- kept so {@link #buildWithGrid} can
+     * still exercise that exact historical behavior directly for comparison (see {@code
+     * SandstoneRampMovementTest#gridSizeComparisonAcrossBothAxes}), not because production relies
+     * on it today.
      */
     public static final double MAX_MERGED_RISER_SIXTEENTHS = 1.2;
 
