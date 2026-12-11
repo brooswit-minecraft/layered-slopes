@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Fast, no-boot check that every registered layered material has its full
+set of generated resources and a mineable tool tag.
+
+MINECRAFT-633: this mod's materials are added in two places that must stay
+in sync -- the Java registry (`LayeredSlopesMod.java`) and the generated
+JSON under `src/main/resources` (`scripts/gen-layered-resources.py`). A
+material registered in Java but never (re-)generated boots fine in-game but
+renders as the missing-texture purple/black checkerboard; this catches that
+class of mistake in well under a second, with no Minecraft/NeoForge boot at
+all -- unlike the real behavioral evidence (`runGameTestServer` and the
+client-smoke acceptance job), which this does not replace.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MOD_JAVA = ROOT / "src/main/java/io/github/brooswitminecraft/layeredslopes/LayeredSlopesMod.java"
+ASSETS = ROOT / "src/main/resources/assets/dynamicterrain"
+DATA = ROOT / "src/main/resources/data/minecraft/tags/block/mineable"
+MAX_LAYERS = 16
+
+
+def registered_material_names(java_text):
+    names = set(re.findall(r'registerLayered\("([a-z0-9_]+)"', java_text))
+    # LAYERED_GRASS is registered directly (not through registerLayered) since it needs its
+    # own block class; still a real material with the same resource-generation contract.
+    if re.search(r'BLOCKS\.registerBlock\("layered_grass"', java_text):
+        names.add("layered_grass")
+    if not names:
+        raise SystemExit("found no registerLayered(...) calls -- regex is stale, or the file moved")
+    return names
+
+
+def check_resources(name, errors):
+    for anchor in ("floor", "ceiling"):
+        for n in range(1, MAX_LAYERS + 1):
+            model = ASSETS / "models/block" / f"{name}_{anchor}_{n}.json"
+            if not model.is_file():
+                errors.append(f"{name}: missing block model {model.relative_to(ROOT)}")
+    blockstate = ASSETS / "blockstates" / f"{name}.json"
+    if not blockstate.is_file():
+        errors.append(f"{name}: missing blockstate {blockstate.relative_to(ROOT)}")
+    item_model = ASSETS / "models/item" / f"{name}.json"
+    if not item_model.is_file():
+        errors.append(f"{name}: missing item model {item_model.relative_to(ROOT)}")
+
+
+def check_lang(names, errors):
+    lang = json.loads((ASSETS / "lang/en_us.json").read_text())
+    for name in sorted(names):
+        key = f"block.dynamicterrain.{name}"
+        if key not in lang:
+            errors.append(f"{name}: missing lang key {key}")
+
+
+def check_mineable_tags(names, errors):
+    tagged = set()
+    for tag_file in DATA.glob("*.json"):
+        values = json.loads(tag_file.read_text())["values"]
+        tagged.update(v.removeprefix("dynamicterrain:") for v in values if v.startswith("dynamicterrain:"))
+    for name in sorted(names):
+        if name not in tagged:
+            errors.append(f"{name}: not present in any src/main/resources/data/minecraft/tags/block/mineable/*.json tag "
+                          "(it will still mine by hand, just without a declared preferred tool)")
+
+
+def main():
+    java_text = MOD_JAVA.read_text()
+    names = registered_material_names(java_text)
+    errors = []
+    for name in sorted(names):
+        check_resources(name, errors)
+    check_lang(names, errors)
+    check_mineable_tags(names, errors)
+    if errors:
+        print(f"FAIL: {len(errors)} resource/registry mismatch(es) across {len(names)} registered materials:")
+        for error in errors:
+            print(f"  - {error}")
+        raise SystemExit(1)
+    print(f"OK: all {len(names)} registered layered materials have matching resources and a mineable tag.")
+
+
+if __name__ == "__main__":
+    main()
