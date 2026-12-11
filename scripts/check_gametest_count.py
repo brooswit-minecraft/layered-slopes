@@ -25,7 +25,7 @@ class RuntimeEvidenceError(ValueError):
     """The GameTest log cannot prove a complete, non-trivial run."""
 
 
-EXPECTED_REQUIRED_TEST_COUNT = 5  # Includes the real dirt-path conversion/collision regression.
+EXPECTED_REQUIRED_TEST_COUNT = 6  # MINECRAFT-633 added the new-materials sampler.
 
 
 def verify_runtime_log(log_text):

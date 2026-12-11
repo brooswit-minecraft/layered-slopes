@@ -237,4 +237,56 @@ public final class LayeredBlockGameTests {
         }
         helper.succeed();
     }
+
+    /**
+     * MINECRAFT-633 sampler: a small, representative subset of the new natural/weathered
+     * materials (not all 23 -- {@code check_layered_resources.py} already covers every
+     * registered material's resources, and the shared behavior itself is already exercised
+     * end-to-end by {@link #placingAndStackingLayersUpdatesTheLayersProperty}/{@link
+     * #breakingALayeredBlockDropsOneItemPerLayer} above for {@code LAYERED_STONE}; this is real
+     * runtime proof that a few representative NEW registrations -- including the two with a
+     * documented intentional vanilla-behavior difference, Obsidian and Magma Block -- actually
+     * resolve under this mod's namespace and go through the exact same placement/drop path).
+     */
+    @GameTest(template = "flat_platform")
+    public static void sampleOfNewMaterialsResolvesPlacesAndDrops(GameTestHelper helper) {
+        LayeredBlock[] sample = {
+            LayeredSlopesMod.LAYERED_OBSIDIAN.get(),
+            LayeredSlopesMod.LAYERED_MAGMA_BLOCK.get(),
+            LayeredSlopesMod.LAYERED_MOSS_BLOCK.get(),
+            LayeredSlopesMod.LAYERED_CRACKED_NETHER_BRICKS.get(),
+        };
+        for (int i = 0; i < sample.length; i++) {
+            LayeredBlock block = sample[i];
+            BlockPos pos = new BlockPos(1 + i, 1, 1);
+            BlockPos absolute = helper.absolutePos(pos);
+
+            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+            helper.assertTrue(id.getNamespace().equals(LayeredSlopesMod.LEGACY_NAMESPACE),
+                    block + " must be registered under the legacy " + LayeredSlopesMod.LEGACY_NAMESPACE + " namespace, got " + id);
+
+            helper.setBlock(pos, Blocks.AIR.defaultBlockState());
+            BlockPlaceContext context = placeContextAt(helper, new ItemStack(block.asItem()), absolute);
+            BlockState placed = block.getStateForPlacement(context);
+            helper.assertTrue(placed != null && placed.getValue(LayeredBlock.LAYERS) == LayerMath.MIN_LAYERS,
+                    id + ": expected a fresh single-layer placement, got " + placed);
+            helper.getLevel().setBlock(absolute, placed.setValue(LayeredBlock.LAYERS, LayerMath.MAX_LAYERS), 3);
+
+            BlockState full = helper.getLevel().getBlockState(absolute);
+            helper.assertTrue(full.getCollisionShape(helper.getLevel(), absolute).bounds().maxY >= 0.99,
+                    id + ": a full 16-layer block must reach the top of the cell");
+            helper.getLevel().destroyBlock(absolute, true);
+        }
+
+        helper.succeedWhen(() -> {
+            long droppedKinds = helper.getLevel()
+                    .getEntitiesOfClass(ItemEntity.class, new AABB(helper.absolutePos(new BlockPos(1, 1, 1))).inflate(sample.length + 1.5))
+                    .stream()
+                    .map(e -> e.getItem().getItem())
+                    .distinct()
+                    .count();
+            helper.assertTrue(droppedKinds == sample.length,
+                    "expected " + sample.length + " distinct dropped item kinds from the sample, got " + droppedKinds);
+        });
+    }
 }

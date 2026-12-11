@@ -11,6 +11,8 @@
     "dynamicterrain:layered_podzol",
     "dynamicterrain:layered_red_sand",
     "dynamicterrain:layered_sand",
-    "dynamicterrain:layered_snow_block"
+    "dynamicterrain:layered_snow_block",
+    "dynamicterrain:layered_soul_sand",
+    "dynamicterrain:layered_soul_soil"
   ]
 }

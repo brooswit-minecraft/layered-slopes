@@ -56,9 +56,39 @@ MATERIALS = {
     "layered_netherrack": ("Layered Netherrack", "minecraft:block/netherrack", "pickaxe"),
     "layered_blackstone": ("Layered Blackstone", "minecraft:block/blackstone", "pickaxe"),
     "layered_end_stone": ("Layered End Stone", "minecraft:block/end_stone", "pickaxe"),
+
+    # MINECRAFT-633: natural and weathered full-block materials, including blocks that show
+    # up on generated structures. See the ticket's audit note (changelog.d/MINECRAFT-633.md)
+    # for what else was considered and deliberately left out.
+    "layered_moss_block": ("Layered Moss Block", "minecraft:block/moss_block", "hoe"),
+    "layered_calcite": ("Layered Calcite", "minecraft:block/calcite", "pickaxe"),
+    "layered_dripstone_block": ("Layered Dripstone Block", "minecraft:block/dripstone_block", "pickaxe"),
+    "layered_soul_sand": ("Layered Soul Sand", "minecraft:block/soul_sand", "shovel"),
+    "layered_soul_soil": ("Layered Soul Soil", "minecraft:block/soul_soil", "shovel"),
+    "layered_obsidian": ("Layered Obsidian", "minecraft:block/obsidian", "pickaxe"),
+    "layered_crying_obsidian": ("Layered Crying Obsidian", "minecraft:block/crying_obsidian", "pickaxe"),
+    "layered_magma_block": ("Layered Magma Block", "minecraft:block/magma", "pickaxe"),
+    "layered_stone_bricks": ("Layered Stone Bricks", "minecraft:block/stone_bricks", "pickaxe"),
+    "layered_cracked_stone_bricks": ("Layered Cracked Stone Bricks", "minecraft:block/cracked_stone_bricks", "pickaxe"),
+    "layered_mossy_stone_bricks": ("Layered Mossy Stone Bricks", "minecraft:block/mossy_stone_bricks", "pickaxe"),
+    "layered_mossy_cobblestone": ("Layered Mossy Cobblestone", "minecraft:block/mossy_cobblestone", "pickaxe"),
+    "layered_deepslate_bricks": ("Layered Deepslate Bricks", "minecraft:block/deepslate_bricks", "pickaxe"),
+    "layered_cracked_deepslate_bricks": ("Layered Cracked Deepslate Bricks", "minecraft:block/cracked_deepslate_bricks", "pickaxe"),
+    "layered_deepslate_tiles": ("Layered Deepslate Tiles", "minecraft:block/deepslate_tiles", "pickaxe"),
+    "layered_cracked_deepslate_tiles": ("Layered Cracked Deepslate Tiles", "minecraft:block/cracked_deepslate_tiles", "pickaxe"),
+    "layered_nether_bricks": ("Layered Nether Bricks", "minecraft:block/nether_bricks", "pickaxe"),
+    "layered_red_nether_bricks": ("Layered Red Nether Bricks", "minecraft:block/red_nether_bricks", "pickaxe"),
+    "layered_cracked_nether_bricks": ("Layered Cracked Nether Bricks", "minecraft:block/cracked_nether_bricks", "pickaxe"),
+    # Smooth Basalt, unlike rough Basalt, uses one uniform texture on every face in vanilla.
+    "layered_smooth_basalt": ("Layered Smooth Basalt", "minecraft:block/smooth_basalt", "pickaxe"),
 }
 # Materials whose texture has transparency render translucent.
 TRANSLUCENT = {"layered_ice"}
+# Materials with a grain/axis direction in vanilla: top+bottom use one texture, the four
+# sides use another (unlike the single-texture cube every other MATERIALS entry gets).
+AXIS_TEXTURED = {
+    "layered_basalt": ("Layered Basalt", "minecraft:block/basalt_top", "minecraft:block/basalt_side", "pickaxe"),
+}
 # Grass-topped materials: floor-anchored layers show a biome-tinted grass top and side overlay over
 # dirt; ceiling-anchored layers hang as plain dirt (grass does not grow downward).
 GRASS = {
@@ -105,6 +135,15 @@ def dirt_path_model(ceiling, n):
             # Match the vanilla side's 15 usable rows, since its top row is transparent.
             face["uv"] = [0, max(1, MAX_LAYERS - n), 16, 16]
     del model["textures"]["all"]
+    return model
+
+
+def axis_model(top_texture, side_texture, ceiling, n):
+    model = block_model(side_texture, ceiling, n)
+    model["textures"] = {"top": top_texture, "side": side_texture, "particle": top_texture}
+    faces = model["elements"][0]["faces"]
+    for direction, face in faces.items():
+        face["texture"] = "#top" if direction in ("up", "down") else "#side"
     return model
 
 
@@ -185,8 +224,22 @@ for name, (display, texture, tool) in MATERIALS.items():
     write(root / "models/item" / f"{name}.json", {"parent": f"{MOD}:block/{name}_floor_8"})
     lang[f"block.{MOD}.{name}"] = display
 
+for name, (display, top_texture, side_texture, tool) in AXIS_TEXTURED.items():
+    variants = {}
+    for ceiling in (False, True):
+        anchor = "ceiling" if ceiling else "floor"
+        for n in range(1, MAX_LAYERS + 1):
+            model = f"{name}_{anchor}_{n}"
+            write(root / "models/block" / f"{model}.json", axis_model(top_texture, side_texture, ceiling, n))
+            variants[f"anchor={anchor},layers={n}"] = {"model": f"{MOD}:block/{model}"}
+    write(root / "blockstates" / f"{name}.json", {"variants": variants})
+    write(root / "models/item" / f"{name}.json", {"parent": f"{MOD}:block/{name}_floor_8"})
+    lang[f"block.{MOD}.{name}"] = display
+
 write(root / "lang/en_us.json", dict(sorted(lang.items())))
-for tool in ("shovel", "pickaxe"):
-    names = [n for n, spec in MATERIALS.items() if spec[2] == tool] + [n for n, spec in GRASS.items() if spec[1] == tool]
+for tool in ("shovel", "pickaxe", "hoe"):
+    names = ([n for n, spec in MATERIALS.items() if spec[2] == tool]
+             + [n for n, spec in GRASS.items() if spec[1] == tool]
+             + [n for n, spec in AXIS_TEXTURED.items() if spec[3] == tool])
     if names:
         write(data / f"minecraft/tags/block/mineable/{tool}.json", {"values": [f"{MOD}:{n}" for n in sorted(names)]})

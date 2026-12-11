@@ -91,6 +91,44 @@ public class LayeredSlopesMod {
 
     public static final DeferredBlock<LayeredBlock> LAYERED_END_STONE = registerLayered("layered_end_stone", Blocks.END_STONE);
 
+    /**
+     * MINECRAFT-633: natural and weathered full-block materials, including blocks that
+     * appear on generated structures. Every entry below uses the same {@link #registerLayered}
+     * path as everything above it -- {@code Properties.ofFullCopy} carries over the vanilla
+     * base's hardness/resistance/sound/light/speed-factor properties, so e.g. {@code
+     * LAYERED_SOUL_SAND} still slows movement and {@code LAYERED_CRYING_OBSIDIAN} still emits
+     * light. Two intentional, documented differences from vanilla, true of every material here
+     * (not something newly introduced for these): (1) {@link LayeredBlock#getDrops} always
+     * drops the block itself regardless of the tool used, so {@code LAYERED_OBSIDIAN}/{@code
+     * LAYERED_CRYING_OBSIDIAN} do not enforce vanilla's diamond-pickaxe-to-drop requirement --
+     * true of every other tool-gated material already in this registry, not an obsidian-only
+     * gap; (2) {@code Properties} carries no behavioral overrides, so {@code
+     * LAYERED_MAGMA_BLOCK} does NOT replicate vanilla Magma Block's fire-damage-on-stand
+     * entity-inside behavior -- deliberately left out (a layered terrain/decoration block
+     * silently hurting anyone who steps on a partial stack is not a feature), not an oversight.
+     */
+    public static final DeferredBlock<LayeredBlock> LAYERED_MOSS_BLOCK = registerLayered("layered_moss_block", Blocks.MOSS_BLOCK);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CALCITE = registerLayered("layered_calcite", Blocks.CALCITE);
+    public static final DeferredBlock<LayeredBlock> LAYERED_DRIPSTONE_BLOCK = registerLayered("layered_dripstone_block", Blocks.DRIPSTONE_BLOCK);
+    public static final DeferredBlock<LayeredBlock> LAYERED_BASALT = registerLayered("layered_basalt", Blocks.BASALT);
+    public static final DeferredBlock<LayeredBlock> LAYERED_SMOOTH_BASALT = registerLayered("layered_smooth_basalt", Blocks.SMOOTH_BASALT);
+    public static final DeferredBlock<LayeredBlock> LAYERED_SOUL_SAND = registerLayered("layered_soul_sand", Blocks.SOUL_SAND);
+    public static final DeferredBlock<LayeredBlock> LAYERED_SOUL_SOIL = registerLayered("layered_soul_soil", Blocks.SOUL_SOIL);
+    public static final DeferredBlock<LayeredBlock> LAYERED_OBSIDIAN = registerLayered("layered_obsidian", Blocks.OBSIDIAN);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CRYING_OBSIDIAN = registerLayered("layered_crying_obsidian", Blocks.CRYING_OBSIDIAN);
+    public static final DeferredBlock<LayeredBlock> LAYERED_MAGMA_BLOCK = registerLayered("layered_magma_block", Blocks.MAGMA_BLOCK);
+    public static final DeferredBlock<LayeredBlock> LAYERED_STONE_BRICKS = registerLayered("layered_stone_bricks", Blocks.STONE_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CRACKED_STONE_BRICKS = registerLayered("layered_cracked_stone_bricks", Blocks.CRACKED_STONE_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_MOSSY_STONE_BRICKS = registerLayered("layered_mossy_stone_bricks", Blocks.MOSSY_STONE_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_MOSSY_COBBLESTONE = registerLayered("layered_mossy_cobblestone", Blocks.MOSSY_COBBLESTONE);
+    public static final DeferredBlock<LayeredBlock> LAYERED_DEEPSLATE_BRICKS = registerLayered("layered_deepslate_bricks", Blocks.DEEPSLATE_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CRACKED_DEEPSLATE_BRICKS = registerLayered("layered_cracked_deepslate_bricks", Blocks.CRACKED_DEEPSLATE_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_DEEPSLATE_TILES = registerLayered("layered_deepslate_tiles", Blocks.DEEPSLATE_TILES);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CRACKED_DEEPSLATE_TILES = registerLayered("layered_cracked_deepslate_tiles", Blocks.CRACKED_DEEPSLATE_TILES);
+    public static final DeferredBlock<LayeredBlock> LAYERED_NETHER_BRICKS = registerLayered("layered_nether_bricks", Blocks.NETHER_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_RED_NETHER_BRICKS = registerLayered("layered_red_nether_bricks", Blocks.RED_NETHER_BRICKS);
+    public static final DeferredBlock<LayeredBlock> LAYERED_CRACKED_NETHER_BRICKS = registerLayered("layered_cracked_nether_bricks", Blocks.CRACKED_NETHER_BRICKS);
+
     public static final DeferredBlock<LayeredBlock> LAYERED_GRASS = BLOCKS.registerBlock("layered_grass",
             LayeredGrassBlock::new, BlockBehaviour.Properties.ofFullCopy(Blocks.GRASS_BLOCK).noOcclusion());
 
@@ -139,7 +177,28 @@ public class LayeredSlopesMod {
             ITEMS.registerSimpleBlockItem(LAYERED_DIORITE),
             ITEMS.registerSimpleBlockItem(LAYERED_NETHERRACK),
             ITEMS.registerSimpleBlockItem(LAYERED_BLACKSTONE),
-            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE));
+            ITEMS.registerSimpleBlockItem(LAYERED_END_STONE),
+            ITEMS.registerSimpleBlockItem(LAYERED_MOSS_BLOCK),
+            ITEMS.registerSimpleBlockItem(LAYERED_CALCITE),
+            ITEMS.registerSimpleBlockItem(LAYERED_DRIPSTONE_BLOCK),
+            ITEMS.registerSimpleBlockItem(LAYERED_BASALT),
+            ITEMS.registerSimpleBlockItem(LAYERED_SMOOTH_BASALT),
+            ITEMS.registerSimpleBlockItem(LAYERED_SOUL_SAND),
+            ITEMS.registerSimpleBlockItem(LAYERED_SOUL_SOIL),
+            ITEMS.registerSimpleBlockItem(LAYERED_OBSIDIAN),
+            ITEMS.registerSimpleBlockItem(LAYERED_CRYING_OBSIDIAN),
+            ITEMS.registerSimpleBlockItem(LAYERED_MAGMA_BLOCK),
+            ITEMS.registerSimpleBlockItem(LAYERED_STONE_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_CRACKED_STONE_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_MOSSY_STONE_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_MOSSY_COBBLESTONE),
+            ITEMS.registerSimpleBlockItem(LAYERED_DEEPSLATE_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_CRACKED_DEEPSLATE_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_DEEPSLATE_TILES),
+            ITEMS.registerSimpleBlockItem(LAYERED_CRACKED_DEEPSLATE_TILES),
+            ITEMS.registerSimpleBlockItem(LAYERED_NETHER_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_RED_NETHER_BRICKS),
+            ITEMS.registerSimpleBlockItem(LAYERED_CRACKED_NETHER_BRICKS));
 
     /**
      * Every material registered here is backed by {@link GravityLayeredBlock}
